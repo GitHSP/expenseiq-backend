@@ -169,3 +169,48 @@ class LearnedQuestionTests(TestCase):
         c = APIClient()
         c.force_authenticate(other)
         self.assertEqual(c.get("/api/assistant/quick-questions/").data["yours"], [])
+
+
+class TooSpecificTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="ts@example.test", username="ts", password="x-Test-12345")
+        Debt.objects.create(user=self.user, name="CIBC Visa", current_balance=Decimal("1000"), annual_interest_rate=Decimal("20"),
+                            minimum_payment=Decimal("30"))
+        Debt.objects.create(user=self.user, name="Education loan", current_balance=Decimal("5000"), annual_interest_rate=Decimal("8"),
+                            minimum_payment=Decimal("100"))
+        SavingsGoal.objects.create(user=self.user, name="Trip to Kerala", target=Decimal("2000"))
+
+    def ask(self, q):
+        return answer(self.user, q, today=date(2026, 11, 28))
+
+    def test_specific_questions_go_to_the_ai(self):
+        for q in ("How much interest did CIBC charge this year?", "what's due on my cibc statement",
+                  "what's my education loan minimum", "how is the kerala goal going",
+                  "how much did I spend in 2025", "why is my interest so high", "what if I pay 500 more",
+                  "compare my spending to last year", "how long until I'm debt free with $300 extra"):
+            self.assertIsNone(self.ask(q), q)
+
+    def test_general_questions_stay_instant(self):
+        for q, intent in (("How much interest am I paying?", "interest"), ("What's due this week?", "due"),
+                          ("When am I debt-free?", "debt_free"), ("Which card should get the extra?", "extra"),
+                          ("How are my savings goals?", "goals"), ("How much did I spend last month?", "spending")):
+            r = self.ask(q)
+            self.assertIsNotNone(r, q)
+            self.assertEqual(r["intent"], intent, q)
+
+
+@mock.patch("financial_planner.access.DEFAULT_PAGES", ["aurora"])   # these test users have Aurora switched on
+class AskProperlyTests(TestCase):
+    def test_force_ai_skips_the_quick_answer(self):
+        from types import SimpleNamespace as NS
+        user = get_user_model().objects.create_user(email="fa@example.test", username="fa", password="x-Test-12345")
+        c = APIClient()
+        c.force_authenticate(user)
+        q = {"messages": [{"role": "user", "content": "How much interest am I paying?"}]}
+        self.assertTrue(c.post("/api/assistant/chat/", q, format="json").data["quick"])      # quick by default
+        answer_ = NS(stop_reason="end_turn", content=[NS(type="text", text="Here's the full picture.")])
+        with mock.patch("assistant.views.anthropic.Anthropic") as A, mock.patch("assistant.views.settings.ANTHROPIC_API_KEY", "k"):
+            A.return_value.messages.create.return_value = answer_
+            r = c.post("/api/assistant/chat/", {**q, "force_ai": True}, format="json")
+        self.assertEqual(r.data["reply"], "Here's the full picture.")
+        self.assertNotIn("quick", r.data)

@@ -431,6 +431,42 @@ INTENTS = [
 ]
 
 
+# Quick answers are general. A question about something specific - one of the
+# user's own cards or goals, a year or period, a why / what if / comparison -
+# gets a better answer from the AI, so it goes there instead.
+SPECIFIC = re.compile(
+    r"\b(20\d\d|this year|last year|per year|a year|yearly|annual|history|since|compare|compared|vs|versus|why|"
+    r"what if|if i|how long|until|instead|difference|trend|each month|every month|breakdown|explain|"
+    r"walk me|per month|average|over the|so far this year)\b")
+GENERIC_WORDS = {"card", "cards", "credit", "visa", "mastercard", "master", "loan", "loans", "debt", "debts", "line",
+                 "account", "accounts", "chequing", "checking", "savings", "saving", "bank", "fund", "goal", "goals",
+                 "the", "my", "and", "for", "from", "new", "old", "main", "other", "personal", "monthly", "payment",
+                 "payments", "rd", "fd", "insurance", "policy", "trip", "home", "emergency"}
+
+
+def _own_names(user):
+    """Distinctive words from the user's own debts, accounts, goals and investments."""
+    from expenses.models import Account
+    from financial_planner.models import Debt, Investment, SavingsGoal
+    names = [*Debt.objects.filter(user=user).values_list("name", flat=True),
+             *Account.objects.filter(user=user).values_list("name", flat=True),
+             *SavingsGoal.objects.filter(user=user).values_list("name", flat=True),
+             *Investment.objects.filter(user=user).values_list("name", flat=True)]
+    words = set()
+    for n in names:
+        for w in re.findall(r"[a-z][a-z0-9]{2,}", str(n).lower()):
+            if w not in GENERIC_WORDS:
+                words.add(w)
+    return words
+
+
+def too_specific(user, q):
+    if len(q.split()) > 14 or SPECIFIC.search(q):
+        return True
+    own = _own_names(user)
+    return any(re.search(rf"\b{re.escape(w)}\b", q) for w in own)
+
+
 def answer(user, question, today=None):
     q = " ".join(str(question or "").lower().split())
     if not q or len(q) > 140:            # long questions need real reasoning
@@ -439,6 +475,8 @@ def answer(user, question, today=None):
     logged = log_entry(user, question, today)
     if logged:
         return logged
+    if too_specific(user, q):
+        return None
     for pattern, fn in INTENTS:
         if re.search(pattern, q):
             return {"reply": fn(user, q, today), "intent": fn.__name__}

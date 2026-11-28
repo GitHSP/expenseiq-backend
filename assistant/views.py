@@ -115,7 +115,8 @@ class ChatView(APIView):
             return Response({"error": "Aurora isn't turned on for your account."}, status=status.HTTP_403_FORBIDDEN)
         raw_messages = request.data.get("messages")
         # Common questions are answered from the user's figures, with no AI call.
-        if isinstance(raw_messages, list) and raw_messages and isinstance(raw_messages[-1], dict)                 and raw_messages[-1].get("role") == "user" and isinstance(raw_messages[-1].get("content"), str):
+        force_ai = request.data.get("force_ai") is True          # "ask Aurora properly": skip quick answers
+        if not force_ai and isinstance(raw_messages, list) and raw_messages and isinstance(raw_messages[-1], dict)                 and raw_messages[-1].get("role") == "user" and isinstance(raw_messages[-1].get("content"), str):
             question = raw_messages[-1]["content"]
             quick = answer(request.user, question)
             try:                                   # learn the questions asked often (never blocks a reply)
