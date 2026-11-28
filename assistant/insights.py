@@ -62,8 +62,8 @@ THEMES = {
 # Payment-processor prefixes and place names that don't identify the merchant.
 PROCESSOR_RE = re.compile(r"^(sq|tst|sp|pp|py|paypal|ws|wl|dd|ub|fs|ckp|sumup|zettle|clover)\s*\*\s*", re.I)
 PLACE_RE = re.compile(
-    r"(toronto|mississauga|brampton|markham|vaughan|scarborough|etobicoke|north york|ottawa|montreal|vancouver|"
-    r"calgary|edmonton|morley|winnipeg|halifax|on|ab|bc|qc|mb|sk|ns|nb|nl|pe|ca|can|canada|usa|us)\.?", re.I)
+    r"\b(toronto|mississauga|brampton|markham|vaughan|scarborough|etobicoke|north york|ottawa|montreal|vancouver|"
+    r"calgary|edmonton|morley|winnipeg|halifax|on|ab|bc|qc|mb|sk|ns|nb|nl|pe|ca|can|canada|usa|us)\b\.?", re.I)
 
 
 def merchant_group(title):

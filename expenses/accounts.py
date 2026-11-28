@@ -50,7 +50,7 @@ CARD_WORDS = re.compile(
     re.I,
 )
 # A card network named near the top (not "Visa Debit" in the transactions).
-NETWORK_TOP = re.compile(r"(visa|master ?card|american express|amex)(?! debit)", re.I)
+NETWORK_TOP = re.compile(r"\b(visa|master ?card|american express|amex)\b(?! debit)", re.I)
 TOP = 300   # characters of the first page treated as the letterhead
 SAVINGS_WORDS = re.compile(r"savings account|high interest savings|\bhisa\b|<ACCTTYPE>SAVINGS", re.I)
 CHEQUING_WORDS = re.compile(r"chequing|checking|<ACCTTYPE>CHECKING|no fee (bank )?account|everyday account", re.I)
