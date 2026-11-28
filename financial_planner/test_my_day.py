@@ -313,3 +313,23 @@ class CardFloorTests(TestCase):
         recalculate_avalanche_order(user)
         s = build_outlook(user)["scenarios"]["planner"]["debts"][str(card.id)]
         self.assertEqual((s["minimum"], s["extra"]), (16.0, 0))     # $6 interest + $10 off the balance
+
+
+class UsageTargetTests(TestCase):
+    def test_a_picked_card_usage_target(self):
+        from decimal import Decimal
+        from .models import Debt, RecurringItem
+        from .services import recalculate_avalanche_order
+        user = get_user_model().objects.create_user(email="ut@example.test", username="ut", password="x-Test-12345")
+        RecurringItem.objects.create(user=user, label="Pay", amount=Decimal("2000"), category="income")
+        Debt.objects.create(user=user, name="Card", current_balance=Decimal("800"), annual_interest_rate=Decimal("20"),
+                            minimum_payment=Decimal("40"), credit_limit=Decimal("1000"))
+        recalculate_avalanche_order(user)
+        c = APIClient()
+        c.force_authenticate(user)
+        r = c.get("/api/fp/outlook/?usage=20").data
+        self.assertEqual(r["utilization_targets"], [50, 40, 30, 20])
+        hit = r["scenarios"]["planner"]["utilization"]["overall"]["20"]
+        self.assertEqual(hit["amount"], 600)                       # $800 down to under $200
+        self.assertIsNotNone(hit["months"])
+        self.assertEqual(c.get("/api/fp/outlook/?usage=500").data["utilization_targets"], [50, 40, 30])

@@ -546,8 +546,13 @@ class OutlookView(APIView):
             except ValueError:
                 return 0.0
             return v if 0 <= v < 10 ** 8 else 0.0           # also drops nan and inf
+        try:                                               # a card usage target the user picked, 1-99%
+            usage = int(request.query_params.get("usage") or 0)
+        except ValueError:
+            usage = 0
         return Response(build_outlook(request.user, target_months=target, budget=budget, debt_ids=debt_ids,
-                                      whatif_extra=amount("whatif_extra"), whatif_lump=amount("whatif_lump")))
+                                      whatif_extra=amount("whatif_extra"), whatif_lump=amount("whatif_lump"),
+                                      usage_target=usage if 1 <= usage <= 99 else None))
 
 
 class NetWorthView(APIView):

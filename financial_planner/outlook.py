@@ -199,7 +199,7 @@ def _when(months, today):
     return {"months": months, "date": add_months(today, months).isoformat() if months else None}
 
 
-def _utilization(debts, history, today):
+def _utilization(debts, history, today, targets=UTILIZATION_TARGETS):
     """How long until balances are under each share of the limits: all cards
     with a limit together, and each card alone. 0 months = already under."""
     cards = [d for d in debts if d["limit"]]
@@ -219,11 +219,11 @@ def _utilization(debts, history, today):
         return {**_when(None, today), **amount}
 
     every = {d["id"] for d in cards}
-    return {"overall": {str(t): reach(every, t) for t in UTILIZATION_TARGETS},
-            "cards": {str(d["id"]): {str(t): reach({d["id"]}, t) for t in UTILIZATION_TARGETS} for d in cards}}
+    return {"overall": {str(t): reach(every, t) for t in targets},
+            "cards": {str(d["id"]): {str(t): reach({d["id"]}, t) for t in targets} for d in cards}}
 
 
-def _scenario(result, debts, today, budget=None):
+def _scenario(result, debts, today, budget=None, targets=UTILIZATION_TARGETS):
     months = result["months"]
     paid = result["first_pay"]
     # What each debt needs this month: its minimum, or for a card, the interest plus
@@ -242,7 +242,7 @@ def _scenario(result, debts, today, budget=None):
                 "interest": round(result["interest_by"][d["id"]], 2) if months else None,
                 **_when(result["finish"].get(d["id"]), today),
             } for d, pay_now in ((d, paid.get(d["id"], 0)) for d in debts)},
-            "utilization": _utilization(debts, result["history"], today)}
+            "utilization": _utilization(debts, result["history"], today, targets)}
 
 
 def _maturities(user, today):
@@ -322,8 +322,11 @@ def with_lump(debts, lump):
     return [d for d in out if d["balance"] > 0.005]
 
 
-def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None, whatif_extra=0.0, whatif_lump=0.0):
+def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None, whatif_extra=0.0, whatif_lump=0.0,
+                  usage_target=None):
     today = today or timezone.localdate()
+    # Card usage targets: the usual three, plus one the user picked (e.g. 20%).
+    targets = tuple(sorted(set(UTILIZATION_TARGETS) | ({int(usage_target)} if usage_target else set()), reverse=True))
     all_debts = _debts(user)
     debts = [d for d in all_debts if debt_ids is None or d["id"] in debt_ids] or all_debts
     other_payments = sum(d["pays"] for d in all_debts if d not in debts)
@@ -372,7 +375,7 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
         lumped = with_lump(debts, whatif_lump)
         run = simulate(lumped, budget=base_budget + whatif_extra, track=True)
         whatif = {"base": base_key, "extra": round(whatif_extra, 2), "lump": round(whatif_lump, 2),
-                  **_scenario(run, lumped, today, round(base_budget + whatif_extra, 2))}
+                  **_scenario(run, lumped, today, round(base_budget + whatif_extra, 2), targets=targets)}
 
     return {
         "as_of": today.isoformat(),
@@ -396,12 +399,12 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
         "other_payments": round(other_payments, 2),
         "all_debts": [{"id": d["id"], "name": d["name"], "balance": round(d["balance"], 2), "pays": round(d["pays"], 2),
                        "is_card": d["is_card"], "chosen": d in debts} for d in all_debts],
-        "utilization_targets": list(UTILIZATION_TARGETS),
-        "scenarios": {"minimums": _scenario(minimum, debts, today),
-                      "pay": _scenario(on_pay, debts, today, round(pay_budget, 2)),
-                      "planner": _scenario(on_planner, debts, today, round(planner_budget, 2)),
-                      "pace": _scenario(pace, debts, today, round(pace_budget, 2)),
-                      "goal": _scenario(goal, debts, today, goal_budget)},
+        "utilization_targets": list(targets),
+        "scenarios": {"minimums": _scenario(minimum, debts, today, targets=targets),
+                      "pay": _scenario(on_pay, debts, today, round(pay_budget, 2), targets=targets),
+                      "planner": _scenario(on_planner, debts, today, round(planner_budget, 2), targets=targets),
+                      "pace": _scenario(pace, debts, today, round(pace_budget, 2), targets=targets),
+                      "goal": _scenario(goal, debts, today, goal_budget, targets=targets)},
         "whatif": whatif,
         "goal": {"target_months": target_months, "target_date": add_months(today, target_months).isoformat(),
                  "budget": goal_budget, "income_needed": round(income_needed, 2),
