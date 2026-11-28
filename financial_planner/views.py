@@ -406,6 +406,16 @@ class SavingsGoalDetailView(generics.RetrieveUpdateDestroyAPIView):
         return super().partial_update(request, *args, **kwargs)
 
 
+class InsightsView(APIView):
+    """GET /api/fp/insights/ - Analytics extras: 30-day cash flow forecast, interest and
+    fees, subscriptions, category trends and habit cost (insights_more.py)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .insights_more import build
+        return Response(build(request.user, timezone.localdate()))
+
+
 class DebtHistoryView(APIView):
     """GET /api/fp/debts/history/ - each card's balance from its statements, and all cards together."""
     permission_classes = [IsAuthenticated]
