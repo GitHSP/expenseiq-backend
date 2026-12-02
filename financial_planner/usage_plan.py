@@ -76,11 +76,34 @@ def card_status(user, today):
     return out
 
 
+BELOW_STATEMENT = Decimal("50")
+
+
+def statement_floor(debt):
+    """A card that's gone up since its last statement (Planner balance above the
+    statement balance) has to come down to at least $50 below that statement,
+    after this month's interest. What to pay for that, or None if it doesn't apply."""
+    from expenses.models import Statement
+    st = (Statement.objects.filter(account__debt=debt, new_balance__isnull=False)
+          .order_by("-period_end", "-id").first())
+    if not st or debt.current_balance <= st.new_balance:
+        return None
+    interest = (debt.current_balance * debt.annual_interest_rate / 1200).quantize(Decimal("0.01"))
+    aim = max(st.new_balance - BELOW_STATEMENT, Decimal("0"))
+    floor = (debt.current_balance + interest - aim).quantize(Decimal("1"), rounding=ROUND_UP)
+    return {"statement_balance": st.new_balance, "statement_date": st.period_end.isoformat(),
+            "interest": interest, "aim": aim, "floor": floor}
+
+
 def split_payments(cards, need):
     """What to pay each card this month so the cards come down by `need`: every
     card gets its minimum, then the rest goes to the highest interest rate first
-    (never more than a card owes). Cards without a limit just get their minimum."""
-    pay = {c.id: min(c.minimum_payment, c.current_balance) for c in cards}
+    (never more than a card owes). Cards without a limit just get their minimum.
+    A card that's above its last statement gets at least enough to end $50 below it."""
+    floors = {c.id: statement_floor(c) for c in cards}
+    pay = {c.id: min(max(c.minimum_payment, floors[c.id]["floor"] if floors[c.id] else 0),
+                     c.current_balance + (floors[c.id]["interest"] if floors[c.id] else 0))
+           for c in cards}
     left = need - sum((pay[c.id] for c in cards if c.credit_limit), Decimal("0"))
     for c in sorted((c for c in cards if c.credit_limit), key=lambda c: -c.annual_interest_rate):
         if left <= 0:
@@ -91,4 +114,8 @@ def split_payments(cards, need):
     cards = sorted(cards, key=lambda c: -pay[c.id])            # the biggest payment first
     return [{"name": c.name, "pay": str(pay[c.id].quantize(Decimal("1"), rounding=ROUND_UP)),
              "minimum": str(c.minimum_payment), "extra": str(max(pay[c.id] - min(c.minimum_payment, c.current_balance), 0).quantize(Decimal("1"), rounding=ROUND_UP)),
-             "due_day": c.due_day} for c in cards if pay[c.id] > 0]
+             "due_day": c.due_day,
+             # Why it's more than the minimum: it's gone up since the statement.
+             "below_statement": {"statement_balance": str(floors[c.id]["statement_balance"]), "aim": str(floors[c.id]["aim"]),
+                                 "at_least": str(floors[c.id]["floor"])} if floors[c.id] else None}
+            for c in cards if pay[c.id] > 0]

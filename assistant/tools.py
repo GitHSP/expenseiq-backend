@@ -1244,8 +1244,24 @@ def set_card_usage_plan(user, targets, **kwargs):
             "to_pay_off_this_month": status.get("to_pay_off_this_month")}
 
 
+def get_encouragement(user, topic=None, **kwargs):
+    """Lines and tips for a craving or a hard day, plus the smoke-free streak."""
+    from financial_planner.day_views import local_now, smoke_json
+    from .encourage import encouragement
+    out = {"ok": True, **encouragement(topic, local_now(user).date())}
+    try:
+        s = smoke_json(user, local_now(user).date())
+        out["smoke_free_streak_days"], out["best_streak_days"], out["saved_by_not_smoking"] = s["streak"], s["best"], s["saved"]
+    except Exception:
+        pass
+    return out
+
+
 def get_daily_brief(user, **kwargs):
     """Everything for a morning brief in one call."""
+    from financial_planner.day_views import local_now, smoke_json
+    from .encourage import thought_for_today
+    today = local_now(user).date()
     out = {"ok": True}
     parts = {
         "day": lambda: {k: v for k, v in _day_brief(user).items()
@@ -1254,6 +1270,8 @@ def get_daily_brief(user, **kwargs):
         "bank": lambda: get_bank_balance(user),
         "cards": lambda: get_card_status(user),
         "alerts": lambda: get_alerts(user),
+        "thought_for_today": lambda: thought_for_today(today),
+        "smoke_free": lambda: {k: v for k, v in smoke_json(user, today).items() if k in ("used", "streak", "best", "saved", "smoked_today")},
         "citizenship": lambda: {k: v for k, v in _citizen_brief(user).items()
                                 if k in ("days_counted", "needed", "earliest_apply_date", "away_now", "next_trip")},
     }
@@ -1331,7 +1349,7 @@ def update_trip(user, destination=None, left=None, returned=None, new_left=None,
 
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
-    "get_daily_brief": get_daily_brief, "get_card_status": get_card_status, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
+    "get_daily_brief": get_daily_brief, "get_encouragement": get_encouragement, "get_card_status": get_card_status, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
@@ -1451,6 +1469,14 @@ TOOL_SCHEMAS = [
                         "bank balance and what's available, credit card balances and usage against this month's usage target, alerts, and citizenship days / next trip. Use for 'good morning', "
                         "'brief me', 'what's on today?', 'what do I need to know?'."),
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_encouragement",
+        "description": ("Short lines and practical tips to keep going: topic 'smoking' (a craving), 'drinking' (wanting a drink), "
+                        "'mind' (stressed, low, anxious, lonely) or 'life' (motivation, habits). Includes the smoke-free streak. "
+                        "Use when the user wants motivation, a quote, or says they want to smoke or drink or feel low."),
+        "input_schema": {"type": "object", "properties": {
+            "topic": {"type": "string", "enum": ["smoking", "drinking", "mind", "life"]}}},
     },
     {
         "name": "get_card_status",

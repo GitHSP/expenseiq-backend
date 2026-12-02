@@ -285,6 +285,7 @@ class _negated:
 def plan_card_payments(user, monthly_budget=None, **kwargs):
     from expenses.account_views import _card
     from financial_planner.models import Debt
+    from financial_planner.usage_plan import statement_floor
 
     cards = []
     for a in Account.objects.filter(user=user, kind="credit_card").select_related("debt"):
@@ -294,7 +295,9 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
         balance = max(Decimal(card["estimated_balance"]), D0)
         apr = a.debt.annual_interest_rate if a.debt else None
         minimum = Decimal(card["minimum_payment"]) if card["minimum_payment"] else (a.debt.minimum_payment if a.debt else None)
+        floor = statement_floor(a.debt) if a.debt else None
         cards.append({"name": a.name, "balance": balance, "apr": apr, "minimum": minimum or max(Decimal("10"), balance * Decimal("0.03")),
+                      "floor": floor,
                       "min_share": (minimum / Decimal(card["statement_balance"])) if minimum and Decimal(card["statement_balance"]) > 0 else Decimal("0.03"),
                       "due": card["payment_due"], "statement_balance": Decimal(card["statement_balance"]),
                       "paid_since": Decimal(card["paid_since"])})
@@ -340,6 +343,8 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
                 bal[c["name"]] += i
                 interest_total += i
                 mins[c["name"]] = minimum_due(c, bal[c["name"]], i)
+                if months == 1 and c.get("floor"):       # gone up since the statement: end $50 below it
+                    mins[c["name"]] = min(bal[c["name"]], max(mins[c["name"]], c["floor"]["floor"]))
             left = sum(mins.values(), D0) if pay_per_month is None else pay_per_month
             plan = {}
             for c in cards:                          # minimums first
@@ -359,7 +364,12 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
         "cards": [{"name": c["name"], "owed_now_estimate": _money(c["balance"]), "apr_percent": str(c["apr"]),
                    "minimum": _money(c["minimum"]), "due": c["due"],
                    "pay_in_full_to_avoid_interest": _money(max(c["statement_balance"] - c["paid_since"], D0)),
-                   "monthly_interest_now": _money(c["balance"] * c["apr"] / 1200)} for c in sorted(cards, key=lambda c: -c["apr"])],
+                   "monthly_interest_now": _money(c["balance"] * c["apr"] / 1200),
+                   **({"above_last_statement": {"statement_balance": _money(c["floor"]["statement_balance"]),
+                                                "pay_at_least_this_month": _money(c["floor"]["floor"]),
+                                                "rule": "Planner balance is above the last statement: pay enough to end $50 below "
+                                                        "the statement balance after this month's interest."}} if c.get("floor") else {})}
+                  for c in sorted(cards, key=lambda c: -c["apr"])],
         "total_owed": _money(sum((c["balance"] for c in cards), D0)),
         "total_minimums": _money(total_min),
         "minimums_only": {"months_to_debt_free": min_months if min_months < 600 else "50+ years",
@@ -367,7 +377,13 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
         "assumed_apr_for": missing_apr,
         "method": "Avalanche: every card gets its minimum, everything extra goes to the highest interest rate.",
     }
-    budgets = [budget] if budget else [total_min + Decimal(x) for x in (200, 500, 1000)]
+    # This month at least: the minimums, or more on a card that's gone up since its statement.
+    required = sum((max(c["minimum"], c["floor"]["floor"]) if c.get("floor") else c["minimum"] for c in cards), D0)
+    result["needed_this_month"] = _money(required)
+    if budget is not None and budget < required:
+        result["warning"] = (f"${_money(budget)} doesn't cover this month's ${_money(required)}: some cards are above their last "
+                             "statement and need enough to end $50 below it.")
+    budgets = [budget] if budget else [required + Decimal(x) for x in (200, 500, 1000)]
     result["plans"] = []
     for b in budgets:
         months, interest, first = simulate(b)

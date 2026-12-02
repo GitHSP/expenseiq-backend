@@ -583,3 +583,62 @@ class UsagePlanApiTests(TestCase):
         self.assertEqual(r.data["plan"], [{"month": "2030-01", "target": 70}])
         self.assertEqual(api.put("/api/fp/usage-plan/", {"targets": {"2030-01": 0}}, format="json").data["plan"], [])
         self.assertEqual(api.put("/api/fp/usage-plan/", {"targets": "x"}, format="json").status_code, 400)
+
+
+class BelowStatementTests(TestCase):
+    """A card above its last statement gets enough to end $50 below it, after interest."""
+
+    def setUp(self):
+        from expenses.models import Account, Statement
+        from financial_planner.models import Debt
+        self.user = get_user_model().objects.create_user(email="bs@example.test", username="bs", password="x-Test-12345")
+        self.card = Debt.objects.create(user=self.user, name="Card A", debt_type="credit_card", current_balance=Decimal("1200"),
+                                        annual_interest_rate=Decimal("24"), minimum_payment=Decimal("30"), credit_limit=Decimal("2000"))
+        acct = Account.objects.create(user=self.user, name="Card A", kind="credit_card", debt=self.card)
+        Statement.objects.create(user=self.user, account=acct, filename="s.pdf", period_start=date(2026, 10, 15),
+                                 period_end=date(2026, 11, 14), new_balance=Decimal("1000"), minimum_payment=Decimal("30"))
+
+    def test_floor(self):
+        from financial_planner.usage_plan import split_payments, statement_floor
+        f = statement_floor(self.card)
+        # 1,200 + 24 interest (2%) must end at 950: pay at least 274.
+        self.assertEqual(f["interest"], Decimal("24.00"))
+        self.assertEqual(f["floor"], Decimal("274"))
+        pays = split_payments([self.card], Decimal("0"))
+        self.assertEqual(pays[0]["pay"], "274")
+        self.assertEqual(pays[0]["below_statement"]["aim"], "950.00")
+
+    def test_no_floor_when_below_statement(self):
+        from financial_planner.usage_plan import statement_floor
+        self.card.current_balance = Decimal("900")
+        self.card.save()
+        self.assertIsNone(statement_floor(self.card))
+
+    def test_card_payments_plan_uses_it(self):
+        from .advisor import plan_card_payments
+        r = plan_card_payments(self.user)
+        card = r["cards"][0]
+        self.assertEqual(card["above_last_statement"]["pay_at_least_this_month"], "274.00")
+        self.assertEqual(r["needed_this_month"], "274.00")
+        self.assertTrue(all(Decimal(p["this_month"][0]["pay"]) >= Decimal("274") for p in r["plans"]))
+        self.assertIn("warning", plan_card_payments(self.user, monthly_budget=100))     # covers the minimum, not the rule
+
+
+class EncouragementTests(TestCase):
+    def test_lines_and_brief(self):
+        from .encourage import LINES, encouragement, thought_for_today
+        from .tools import get_daily_brief, get_encouragement
+        user = get_user_model().objects.create_user(email="enc@example.test", username="enc", password="x-Test-12345")
+        two = thought_for_today(date(2026, 12, 2))
+        self.assertEqual(len(two), 2)
+        self.assertNotEqual(thought_for_today(date(2026, 12, 2)), thought_for_today(date(2026, 12, 3)))
+        e = encouragement("drinking", date(2026, 12, 2))
+        self.assertEqual(len(e["lines"]), 3)
+        self.assertTrue(all(line in LINES["drinking"] for line in e["lines"]))
+        self.assertIn("9-8-8", " ".join(encouragement("mind")["tips"]))
+        r = get_encouragement(user, topic="smoking")
+        self.assertTrue(r["ok"])
+        self.assertIn("smoke_free_streak_days", r)
+        brief = get_daily_brief(user)
+        self.assertEqual(len(brief["thought_for_today"]), 2)
+        self.assertIn("streak", brief["smoke_free"])
