@@ -93,3 +93,15 @@ class AskedQuestion(models.Model):
     class Meta:
         unique_together = ["user", "key"]
         ordering = ["-count", "-last_asked"]
+
+
+class ChatStop(models.Model):
+    """The user pressed Stop on a reply that's still being worked out. The
+    chat loop checks for its request id before each step and stops there,
+    before doing anything else. Rows are deleted once seen or after a day."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="chat_stops")
+    request_id = models.CharField(max_length=40)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["user", "request_id"])]

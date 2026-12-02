@@ -7,12 +7,16 @@ calculator does it:
     half a day, at most 365 days in all;
   - 1,095 days are needed;
   - the day you leave and the day you come back both count as days in Canada.
-Also: gaps in the address and work/study history, and days in each country.
+Also: gaps in the address and work/study history, days in each country, tax
+years filed (3 of the 5 years are needed), long stays abroad that may need a
+police certificate, and a ready-to-apply checklist.
 Glacier helps keep the record; IRCC's calculator is the final word.
 """
 from datetime import date, timedelta
 
 NEEDED = 1095
+TAX_YEARS_NEEDED = 3
+POLICE_DAYS = 183           # in a row, in one country, in the last 4 years
 HALF_CAP = 365
 SEARCH_YEARS = 6
 
@@ -123,6 +127,24 @@ def by_country(trips, start, today):
     return [{"country": k, "days": v} for k, v in sorted(out.items(), key=lambda kv: -kv[1])]
 
 
+def tax_years(today):
+    """Finished tax years that fall (at least partly) in the 5 years before today
+    (this year's return can't be filed until next year)."""
+    return list(range(years_before(today, 5).year, today.year))
+
+
+def long_stays(trips, today):
+    """Single trips of 183+ days in a row that overlap the last 4 years."""
+    since = years_before(today, 4)
+    out = []
+    for t in trips:
+        days = trip_days(t, today)
+        if days and days >= POLICE_DAYS and (t.returned or today) > since:
+            out.append({"country": t.destination, "days": days, "left": t.left.isoformat(),
+                        "returned": t.returned.isoformat() if t.returned else None})
+    return out
+
+
 def trip_days(t, today=None):
     """Days outside Canada on a trip (not the days you leave and return)."""
     end = t.returned or today
@@ -133,6 +155,11 @@ def summary(user, today):
     from .citizen_models import Activity, Address, CitizenProfile, Stay, Trip
     profile = CitizenProfile.objects.filter(user=user).first()
     trips, stays = list(Trip.objects.filter(user=user)), list(Stay.objects.filter(user=user))
+    years = tax_years(today)
+    filed = sorted(y for y in (profile.tax_years_filed if profile else []) if y in years)
+    addr_gaps = gaps(Address.objects.filter(user=user), years_before(today, 5), today)
+    work_gaps = gaps(Activity.objects.filter(user=user), years_before(today, 5), today)
+    police = long_stays(trips, today)
     now = count(profile, trips, stays, today)
     when = earliest(profile, trips, stays, today)
     window = years_before(today, 5)
@@ -146,7 +173,20 @@ def summary(user, today):
         "away_now": {"id": away_now.id, "destination": away_now.destination} if away_now else None,
         "next_trip": next(({"id": t.id, "destination": t.destination, "left": t.left.isoformat()}
                            for t in sorted(trips, key=lambda t: t.left) if t.left >= today), None),
-        "gaps": {"addresses": gaps(Address.objects.filter(user=user), window, today),
-                 "activities": gaps(Activity.objects.filter(user=user), window, today)},
+        "gaps": {"addresses": addr_gaps, "activities": work_gaps},
         "countries": by_country(trips, window, today),
+        "taxes": {"years": years, "filed": filed, "needed": TAX_YEARS_NEEDED},
+        "language_proof": profile.language_proof if profile else "",
+        "police": police,
+        "has_stays": bool(stays),
+        # What the application needs, each done or not (IRCC's checklist is the final word).
+        "checklist": [
+            {"id": "days", "label": f"{NEEDED:,} days in Canada", "done": now["total"] >= NEEDED},
+            {"id": "taxes", "label": f"Taxes filed for {TAX_YEARS_NEEDED} of the last 5 years", "done": len(filed) >= TAX_YEARS_NEEDED},
+            {"id": "language", "label": "Proof of English or French", "done": bool(profile and profile.language_proof)},
+            {"id": "addresses", "label": "Addresses for 5 years, no gaps", "done": not addr_gaps},
+            {"id": "activities", "label": "Work and study for 5 years, no gaps", "done": not work_gaps},
+            {"id": "police", "label": "Police certificates", "done": not police,
+             "note": ", ".join(sorted({p["country"] for p in police})) if police else ""},
+        ],
     }

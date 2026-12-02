@@ -491,3 +491,57 @@ class MyDayToolTests(TestCase):
             self.assertEqual(r["slots"][:3], ["07:00-07:30 Wake up & get ready", "07:30-08:30 AZ-900", "09:00-17:00 Work"])
             self.assertTrue(tick_slot(user, "groceries", "2026-11-16")["ok"])
             self.assertTrue(DayTask.objects.get().done)
+
+
+@mock.patch("financial_planner.access.DEFAULT_PAGES", ["aurora"])   # these test users have Aurora switched on
+class StopAndAssistantToolTests(TestCase):
+    """Stop ends a reply at its next step; the brief and bank balance tools."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="stop@example.test", username="stop", password="x-Test-12345")
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def test_stop_before_running_tools(self):
+        from types import SimpleNamespace as NS
+        from .models import ChatStop
+        add = NS(type="tool_use", id="t1", name="add_expense", input={"title": "Coffee", "amount": 4.5})
+
+        def first(**kwargs):                      # the user presses Stop while the AI is thinking
+            ChatStop.objects.create(user=self.user, request_id="abc123")
+            return NS(stop_reason="tool_use", content=[add])
+
+        with mock.patch("assistant.views.anthropic.Anthropic") as A, \
+             mock.patch("assistant.views.settings.ANTHROPIC_API_KEY", "test-key"):
+            A.return_value.messages.create.side_effect = first
+            res = self.api.post("/api/assistant/chat/", {"request_id": "abc123", "force_ai": True, "messages": [
+                {"role": "user", "content": "coffee 4.50 and then tell me about my week"}]}, format="json")
+        self.assertTrue(res.data["stopped"])
+        self.assertEqual(A.return_value.messages.create.call_count, 1)
+        self.assertFalse(Expense.objects.filter(user=self.user).exists())      # the tool never ran
+        self.assertFalse(ChatStop.objects.exists())
+
+    def test_stop_endpoint(self):
+        from .models import ChatStop
+        self.assertEqual(self.api.post("/api/assistant/chat/stop/", {"request_id": "r1"}, format="json").status_code, 200)
+        self.assertEqual(self.api.post("/api/assistant/chat/stop/", {}, format="json").status_code, 400)
+        self.assertTrue(ChatStop.objects.filter(user=self.user, request_id="r1").exists())
+
+    def test_bank_balance_tools(self):
+        from expenses.models import Account
+        from .tools import get_bank_balance, update_bank_balance
+        self.assertFalse(update_bank_balance(self.user, 100)["ok"])            # no bank account yet
+        Account.objects.create(user=self.user, name="CIBC Chequing", kind="chequing")
+        r = update_bank_balance(self.user, -120.5, overdraft=500)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["available"], "379.50")
+        b = get_bank_balance(self.user)
+        self.assertEqual(b["total_available"], "379.50")
+        self.assertFalse(update_bank_balance(self.user, "lots")["ok"])
+
+    def test_daily_brief_has_every_part(self):
+        from .tools import get_daily_brief
+        brief = get_daily_brief(self.user)
+        for part in ("day", "bills_due", "bank", "alerts", "citizenship"):
+            self.assertIn(part, brief)
+        self.assertIn("today", brief["day"])

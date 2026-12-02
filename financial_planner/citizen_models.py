@@ -12,6 +12,8 @@ class CitizenProfile(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="citizen_profile")
     pr_date = models.DateField(null=True, blank=True)          # the day you became a permanent resident
     notes = models.TextField(blank=True, default="")
+    tax_years_filed = models.JSONField(default=list, blank=True)        # e.g. [2022, 2023, 2024]
+    language_proof = models.CharField(max_length=200, blank=True, default="")   # e.g. "Diploma, Seneca College, 2022"
     updated_at = models.DateTimeField(auto_now=True)
 
 
@@ -72,3 +74,32 @@ class Activity(models.Model):
 
     class Meta:
         ordering = ["-start"]
+
+
+class TravelDoc(models.Model):
+    """Passports and travel documents held in the last 5 years (the form asks for
+    each). The number is stored encrypted (same key as Documents)."""
+    KINDS = [("passport", "Passport"), ("pr_card", "PR card"), ("travel_doc", "Other travel document")]
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="travel_docs")
+    kind = models.CharField(max_length=12, choices=KINDS, default="passport")
+    country = models.CharField(max_length=60, blank=True, default="")
+    number_sealed = models.TextField(blank=True, default="")
+    issued = models.DateField(null=True, blank=True)
+    expires = models.DateField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-issued"]
+
+
+def seal(text):
+    from .documents import _fernet
+    return _fernet().encrypt(text.encode()).decode() if text else ""
+
+
+def unseal(token):
+    from cryptography.fernet import InvalidToken
+    from .documents import _fernet
+    try:
+        return _fernet().decrypt(token.encode()).decode() if token else ""
+    except InvalidToken:
+        return ""

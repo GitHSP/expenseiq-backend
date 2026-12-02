@@ -1181,6 +1181,67 @@ def tick_slot(user, title, date=None, done=True, **kwargs):
     return {"ok": True, "message": f"{'Ticked' if slot.done else 'Unticked'} {slot.title} ({slot.start:%H:%M})."}
 
 
+def get_bank_balance(user, **kwargs):
+    """Bank accounts with a typed-in balance: balance, overdraft, available."""
+    from expenses.account_views import available_for
+    data = available_for(user)
+    rows = [{k: a.get(k) for k in ("name", "kind", "current_balance", "balance_updated_at", "estimated_balance",
+                                   "overdraft_limit", "available")} for a in data["accounts"]]
+    if not any(r["current_balance"] is not None for r in rows):
+        return {"ok": True, "accounts": rows, "message": "No bank balance typed in yet (Accounts page, or tell me)."}
+    return {"ok": True, "accounts": rows, "total_available": data["total_available"], "total_balance": data["total_balance"],
+            "estimated": data["estimated"],
+            "note": "estimated_balance = the typed balance minus Planner payments ticked since; available = balance + overdraft."}
+
+
+def update_bank_balance(user, balance, account=None, overdraft=None, **kwargs):
+    """The user's bank balance as they see it in their bank app now."""
+    from django.utils import timezone
+    from expenses.models import Account
+    qs = Account.objects.filter(user=user, closed=False, kind__in=("chequing", "savings"))
+    if account:
+        acct, err = _find_one(qs, "name", account, "bank account")
+        if err:
+            return {"ok": False, "message": err}
+    else:
+        rows = list(qs[:3])
+        if len(rows) != 1:
+            names = ", ".join(a.name for a in rows) or "none"
+            return {"ok": False, "message": f"Which bank account? ({names})" if rows else "No bank account yet: add one on the Accounts page."}
+        acct = rows[0]
+    from expenses.account_views import _amount
+    try:
+        acct.current_balance = _amount(balance, "balance", allow_negative=True)
+        if overdraft is not None:
+            acct.overdraft_limit = _amount(overdraft, "overdraft", allow_negative=False)
+    except ValueError as e:
+        return {"ok": False, "message": str(e)}
+    acct.balance_updated_at = timezone.now()
+    acct.save(update_fields=["current_balance", "overdraft_limit", "balance_updated_at"])
+    return {"ok": True, "message": f"{acct.name} balance set to {acct.current_balance}.",
+            "available": str(acct.current_balance + (acct.overdraft_limit or 0))}
+
+
+def get_daily_brief(user, **kwargs):
+    """Everything for a morning brief in one call."""
+    out = {"ok": True}
+    parts = {
+        "day": lambda: {k: v for k, v in _day_brief(user).items()
+                        if k in ("now", "today", "plan_today", "tasks", "goals", "this_week_hours")},
+        "bills_due": lambda: get_upcoming_payments(user),
+        "bank": lambda: get_bank_balance(user),
+        "alerts": lambda: get_alerts(user),
+        "citizenship": lambda: {k: v for k, v in _citizen_brief(user).items()
+                                if k in ("days_counted", "needed", "earliest_apply_date", "away_now", "next_trip")},
+    }
+    for name, fn in parts.items():
+        try:
+            out[name] = fn()
+        except Exception:
+            out[name] = {"ok": False, "message": "Couldn't load this part."}
+    return out
+
+
 def _citizen_brief(user):
     from financial_planner.citizen_views import overview
     o = overview(user)
@@ -1190,7 +1251,9 @@ def _citizen_brief(user):
             "away_now": o["away_now"], "next_trip": o["next_trip"],
             "trips": [{k: t[k] for k in ("left", "returned", "destination", "reason", "days_away")} for t in o["trips"][:30]],
             "address_gaps": o["gaps"]["addresses"], "work_study_gaps": o["gaps"]["activities"],
-            "days_by_country": o["countries"]}
+            "days_by_country": o["countries"], "half_day_permits_entered": o["has_stays"],
+            "tax_years": o["taxes"], "language_proof": o["language_proof"], "police_certificate_stays": o["police"],
+            "ready_checklist": o["checklist"]}
 
 
 def get_citizenship(user, **kwargs):
@@ -1245,6 +1308,7 @@ def update_trip(user, destination=None, left=None, returned=None, new_left=None,
 
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
+    "get_daily_brief": get_daily_brief, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
@@ -1299,7 +1363,7 @@ MUTATING_TOOLS = {
     "add_rule", "delete_rule", "set_budget", "delete_budget", "remember", "forget",
     "update_investment_value", "add_chit_payment", "add_goal", "add_to_goal", "delete_goal",
     "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
-    "add_trip", "update_trip",
+    "add_trip", "update_trip", "update_bank_balance",
 }
 
 
@@ -1359,11 +1423,33 @@ TOOL_SCHEMAS = [
             "names": {"type": "array", "items": {"type": "string"}, "description": "Debts in order, first = first."}}},
     },
     {
+        "name": "get_daily_brief",
+        "description": ("One call for a morning brief: today's plan and tasks (user's local time), bills due this month, "
+                        "bank balance and what's available, alerts, and citizenship days / next trip. Use for 'good morning', "
+                        "'brief me', 'what's on today?', 'what do I need to know?'."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_bank_balance",
+        "description": "The user's bank accounts: typed-in balance, estimate since then, overdraft and available (balance + overdraft).",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "update_bank_balance",
+        "description": ("Save the bank balance the user reads from their bank app ('CIBC has $1,240 now'). Negative if overdrawn. "
+                        "account: name, needed only if they have more than one bank account. overdraft: only if they give it."),
+        "input_schema": {"type": "object", "properties": {
+            "balance": {"type": "number"}, "account": {"type": "string"}, "overdraft": {"type": "number"}},
+            "required": ["balance"]},
+    },
+    {
         "name": "get_citizenship",
         "description": ("The user's Canadian citizenship record: days in Canada counted toward 1,095 (last 5 years, "
                         "half days before PR up to 365), earliest date they could apply, trips outside Canada, days "
                         "per country, and gaps in their address or work/study history. Use for 'when can I apply for "
-                        "citizenship?', 'how many days have I been out of Canada?'. Remind them IRCC's calculator decides."),
+                        "citizenship?', 'how many days have I been out of Canada?'. Remind them IRCC's calculator decides. "
+                        "If they lived in Canada as a student or worker before PR and half_day_permits_entered is false, "
+                        "tell them to add those permit dates (Citizenship > Before PR): each day counts as half, up to 365."),
         "input_schema": {"type": "object", "properties": {}},
     },
     {

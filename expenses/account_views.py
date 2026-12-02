@@ -162,18 +162,23 @@ class AvailableView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        since = _balances_for(request.user)
-        rows = [{"id": a.id, "name": a.name, "kind": a.kind, **_balance(a, since.get(a.id))}
-                for a in Account.objects.filter(user=request.user, closed=False, kind__in=("chequing", "savings"))]
-        counted = [r for r in rows if r["available"] is not None]
-        total = sum((Decimal(r["available"]) for r in counted), Decimal("0"))
-        return Response({
-            "accounts": rows,
-            "total_available": _money(total) if counted else None,
-            "total_balance": _money(sum((Decimal(r["estimated_balance"] or r["current_balance"]) for r in counted), Decimal("0"))) if counted else None,
-            "estimated": any(r["estimated_balance"] is not None for r in counted),
-            "total_overdraft": _money(sum((Decimal(r["overdraft_limit"]) for r in counted), Decimal("0"))) if counted else None,
-        })
+        return Response(available_for(request.user))
+
+
+def available_for(user):
+    """Bank accounts with balance, overdraft and available, plus the totals (also used by Aurora)."""
+    since = _balances_for(user)
+    rows = [{"id": a.id, "name": a.name, "kind": a.kind, **_balance(a, since.get(a.id))}
+            for a in Account.objects.filter(user=user, closed=False, kind__in=("chequing", "savings"))]
+    counted = [r for r in rows if r["available"] is not None]
+    total = sum((Decimal(r["available"]) for r in counted), Decimal("0"))
+    return {
+        "accounts": rows,
+        "total_available": _money(total) if counted else None,
+        "total_balance": _money(sum((Decimal(r["estimated_balance"] or r["current_balance"]) for r in counted), Decimal("0"))) if counted else None,
+        "estimated": any(r["estimated_balance"] is not None for r in counted),
+        "total_overdraft": _money(sum((Decimal(r["overdraft_limit"]) for r in counted), Decimal("0"))) if counted else None,
+    }
 
 
 def _card(account):

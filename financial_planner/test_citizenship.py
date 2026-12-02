@@ -99,3 +99,48 @@ class ApiTests(TestCase):
         self.assertEqual(self.api.get("/api/fp/citizen/").data["trips"], [])
         self.api.delete(f"/api/fp/citizen/trips/{t.id}/")
         self.assertTrue(Trip.objects.filter(pk=t.id).exists())
+
+
+class MoreTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="c4", email="c4@example.test", password="x-Pass-12345")
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def test_student_days_count_half(self):
+        # Studied from Sep 2020, PR on Jun 15 2023: the student days inside the window count as half.
+        p = CitizenProfile.objects.create(user=self.user, pr_date=date(2023, 6, 15))
+        s = Stay.objects.create(user=self.user, start=date(2020, 9, 1), status="study")
+        c = citizenship.count(p, [], [s], TODAY)
+        self.assertEqual(c["half_days"], (date(2023, 6, 15) - date(2021, 12, 2)).days)
+        self.assertEqual(c["half_credit"], c["half_days"] // 2)    # 560 days in the window -> 280
+        self.assertEqual(c["total"], c["full_days"] + c["half_credit"])
+        p.pr_date = date(2025, 1, 1)                               # a later PR: the student days bring the date forward
+        self.assertLess(citizenship.earliest(p, [], [s], TODAY), citizenship.earliest(p, [], [], TODAY))
+
+    def test_taxes_language_passport_checklist(self):
+        r = self.api.put("/api/fp/citizen/", {"pr_date": "2023-06-15", "tax_years_filed": [2022, 2023, 2024, 2015],
+                                               "language_proof": "College diploma"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["taxes"]["filed"], [2022, 2023, 2024])     # 2015 is outside the 5 years
+        done = {c["id"]: c["done"] for c in r.data["checklist"]}
+        self.assertTrue(done["taxes"] and done["language"])
+        self.assertFalse(done["addresses"])
+        self.assertEqual(self.api.put("/api/fp/citizen/", {"tax_years_filed": "2022"}, format="json").status_code, 400)
+
+        r = self.api.post("/api/fp/citizen/passports/", {"kind": "passport", "country": "India", "number": "Z1234567",
+                                                          "issued": "2019-01-01", "expires": "2029-01-01"}, format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.data["passports"][0]["number"], "Z1234567")
+        from .citizen_models import TravelDoc
+        self.assertNotIn("Z1234567", TravelDoc.objects.get().number_sealed)      # encrypted at rest
+
+    def test_police_certificate_for_long_stay(self):
+        CitizenProfile.objects.create(user=self.user, pr_date=date(2021, 1, 1))
+        Trip.objects.create(user=self.user, left=date(2024, 1, 1), returned=date(2024, 8, 1), destination="India")
+        Trip.objects.create(user=self.user, left=date(2025, 1, 1), returned=date(2025, 2, 1), destination="US")
+        r = self.api.get("/api/fp/citizen/")
+        self.assertEqual([p["country"] for p in r.data["police"]], ["India"])
+        police = next(c for c in r.data["checklist"] if c["id"] == "police")
+        self.assertFalse(police["done"])
+        self.assertEqual(police["note"], "India")

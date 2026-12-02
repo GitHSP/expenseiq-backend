@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import citizenship
-from .citizen_models import Activity, Address, CitizenProfile, Stay, Trip
+from .citizen_models import Activity, Address, CitizenProfile, Stay, TravelDoc, Trip, seal, unseal
 from .day_views import local_now
 
 MAX_ROWS = 500
@@ -75,6 +75,15 @@ KINDS = {
                              "region": _text(d.get("region"), "Province", 60), "postal": _text(d.get("postal"), "Postal code", 20),
                              "country": _text(d.get("country"), "Country", 60) or "Canada"},
     },
+    "passports": {
+        "model": TravelDoc, "start": "issued", "end": "expires",
+        "json": lambda t, today: {"id": t.id, "kind": t.kind, "country": t.country, "number": unseal(t.number_sealed),
+                                  "issued": _iso(t.issued), "expires": _iso(t.expires)},
+        "fields": lambda d: {"kind": _choice(d.get("kind"), TravelDoc.KINDS, "passport"),
+                             "country": _text(d.get("country"), "Country", 60),
+                             "number_sealed": seal(_text(d.get("number"), "Number", 40)),
+                             "issued": _date(d.get("issued"), "Issued"), "expires": _date(d.get("expires"), "Expires")},
+    },
     "activities": {
         "model": Activity, "start": "start", "end": "end",
         "json": lambda a, today: {"id": a.id, "kind": a.kind, "name": a.name, "role": a.role, "city": a.city,
@@ -116,6 +125,13 @@ class CitizenView(APIView):
                 profile.pr_date = _date(request.data.get("pr_date"), "PR date")
             if "notes" in request.data:
                 profile.notes = str(request.data.get("notes") or "")[:4000]
+            if "language_proof" in request.data:
+                profile.language_proof = str(request.data.get("language_proof") or "").strip()[:200]
+            if "tax_years_filed" in request.data:
+                years = request.data.get("tax_years_filed")
+                if not isinstance(years, list) or not all(isinstance(y, int) and 1990 <= y <= 2100 for y in years):
+                    raise Bad("tax_years_filed must be a list of years.")
+                profile.tax_years_filed = sorted(set(years))
             profile.save()
         except Bad as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
