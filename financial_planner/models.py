@@ -411,3 +411,4 @@ from .day_models import DayPlan, DayProfile, DayTask, Slot, SmokeLog, TimeGoal, 
 from .doc_models import Document  # noqa: E402,F401
 from .access import PageAccess  # noqa: E402,F401
 from .citizen_models import Activity, Address, CitizenProfile, Stay, TravelDoc, Trip  # noqa: E402,F401
+from .usage_plan import UsageTarget  # noqa: E402,F401

@@ -580,3 +580,25 @@ class NetWorthView(APIView):
         from .networth import history
         trend = [{**h, "banks": str(h["banks"]), "debts": str(h["debts"])} for h in history(request.user)]
         return Response({"banks": banks, "debts": debts, "investments": investments, "history": trend})
+
+
+class UsagePlanView(APIView):
+    """GET: the cards against this month's usage target, and the plan.
+    PUT {"targets": {"2026-12": 90, ...}}: set or change months (0 removes one)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .day_views import local_now
+        from .usage_plan import card_status
+        return Response(card_status(request.user, local_now(request.user).date()))
+
+    def put(self, request):
+        from .usage_plan import set_targets
+        targets = request.data.get("targets")
+        if not isinstance(targets, dict):
+            return Response({"error": "targets must be {month: percent}."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            set_targets(request.user, targets)
+        except ValueError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return self.get(request)

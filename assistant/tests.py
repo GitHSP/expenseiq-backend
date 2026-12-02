@@ -545,3 +545,41 @@ class StopAndAssistantToolTests(TestCase):
         for part in ("day", "bills_due", "bank", "alerts", "citizenship"):
             self.assertIn(part, brief)
         self.assertIn("today", brief["day"])
+
+
+class CardUsagePlanTests(TestCase):
+    def test_plan_and_status(self):
+        from financial_planner.models import Debt
+        from .tools import get_card_status, get_daily_brief, set_card_usage_plan
+        user = get_user_model().objects.create_user(email="use@example.test", username="use", password="x-Test-12345")
+        Debt.objects.create(user=user, name="Card A", debt_type="credit_card", current_balance=Decimal("950"),
+                            annual_interest_rate=Decimal("20"), minimum_payment=Decimal("30"), credit_limit=Decimal("1000"))
+        Debt.objects.create(user=user, name="Card B", debt_type="credit_card", current_balance=Decimal("950"),
+                            annual_interest_rate=Decimal("20"), minimum_payment=Decimal("30"), credit_limit=Decimal("1000"))
+        with mock.patch("financial_planner.day_views.timezone.now",
+                        return_value=__import__("datetime").datetime(2026, 12, 2, 15, 0, tzinfo=__import__("datetime").timezone.utc)):
+            r = set_card_usage_plan(user, {"2026-12": 90, "2027-01": 85, "2027-02": 80})
+            self.assertTrue(r["ok"])
+            s = get_card_status(user)
+            self.assertEqual(s["usage_percent"], 95.0)
+            self.assertEqual(s["this_month_target"], 90)
+            self.assertEqual(s["to_pay_off_this_month"], "100")          # 1,900 -> under 1,800
+            self.assertEqual([p["target"] for p in s["plan"]], [90, 85, 80])
+            # Minimums first (30 + 30), the other 40 to one card: 100 off in all.
+            self.assertEqual(sum(int(p["pay"]) for p in s["payments"]), 100)
+            self.assertEqual(sorted(int(p["pay"]) for p in s["payments"]), [30, 70])
+            self.assertIn("cards", get_daily_brief(user))
+        self.assertFalse(set_card_usage_plan(user, {"Dec": 90})["ok"])
+        self.assertFalse(set_card_usage_plan(user, {"2026-12": 150})["ok"])
+
+
+class UsagePlanApiTests(TestCase):
+    def test_get_and_put(self):
+        user = get_user_model().objects.create_user(email="up@example.test", username="up", password="x-Test-12345")
+        api = APIClient()
+        api.force_authenticate(user)
+        r = api.put("/api/fp/usage-plan/", {"targets": {"2030-01": 70}}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["plan"], [{"month": "2030-01", "target": 70}])
+        self.assertEqual(api.put("/api/fp/usage-plan/", {"targets": {"2030-01": 0}}, format="json").data["plan"], [])
+        self.assertEqual(api.put("/api/fp/usage-plan/", {"targets": "x"}, format="json").status_code, 400)

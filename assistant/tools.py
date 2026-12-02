@@ -1222,6 +1222,28 @@ def update_bank_balance(user, balance, account=None, overdraft=None, **kwargs):
             "available": str(acct.current_balance + (acct.overdraft_limit or 0))}
 
 
+def get_card_status(user, **kwargs):
+    """Credit cards now: balance, limit, usage, and the monthly usage plan."""
+    from financial_planner.day_views import local_now
+    from financial_planner.usage_plan import card_status
+    return {"ok": True, **card_status(user, local_now(user).date())}
+
+
+def set_card_usage_plan(user, targets, **kwargs):
+    """Monthly card usage targets, e.g. {"2026-12": 90, "2027-01": 85}."""
+    from financial_planner.usage_plan import set_targets
+    if not isinstance(targets, dict) or not targets:
+        return {"ok": False, "message": "Give the months and targets, e.g. {\"2026-12\": 90}."}
+    try:
+        saved = set_targets(user, targets)
+    except ValueError as e:
+        return {"ok": False, "message": str(e)}
+    status = get_card_status(user)
+    return {"ok": True, "message": "Card usage plan saved: " + ", ".join(f"{m} {t}%" for m, t in saved.items()),
+            "usage_percent": status["usage_percent"], "plan": status["plan"],
+            "to_pay_off_this_month": status.get("to_pay_off_this_month")}
+
+
 def get_daily_brief(user, **kwargs):
     """Everything for a morning brief in one call."""
     out = {"ok": True}
@@ -1230,6 +1252,7 @@ def get_daily_brief(user, **kwargs):
                         if k in ("now", "today", "plan_today", "tasks", "goals", "this_week_hours")},
         "bills_due": lambda: get_upcoming_payments(user),
         "bank": lambda: get_bank_balance(user),
+        "cards": lambda: get_card_status(user),
         "alerts": lambda: get_alerts(user),
         "citizenship": lambda: {k: v for k, v in _citizen_brief(user).items()
                                 if k in ("days_counted", "needed", "earliest_apply_date", "away_now", "next_trip")},
@@ -1308,7 +1331,7 @@ def update_trip(user, destination=None, left=None, returned=None, new_left=None,
 
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
-    "get_daily_brief": get_daily_brief, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
+    "get_daily_brief": get_daily_brief, "get_card_status": get_card_status, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
@@ -1363,7 +1386,7 @@ MUTATING_TOOLS = {
     "add_rule", "delete_rule", "set_budget", "delete_budget", "remember", "forget",
     "update_investment_value", "add_chit_payment", "add_goal", "add_to_goal", "delete_goal",
     "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
-    "add_trip", "update_trip", "update_bank_balance",
+    "add_trip", "update_trip", "update_bank_balance", "set_card_usage_plan",
 }
 
 
@@ -1425,9 +1448,24 @@ TOOL_SCHEMAS = [
     {
         "name": "get_daily_brief",
         "description": ("One call for a morning brief: today's plan and tasks (user's local time), bills due this month, "
-                        "bank balance and what's available, alerts, and citizenship days / next trip. Use for 'good morning', "
+                        "bank balance and what's available, credit card balances and usage against this month's usage target, alerts, and citizenship days / next trip. Use for 'good morning', "
                         "'brief me', 'what's on today?', 'what do I need to know?'."),
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_card_status",
+        "description": ("Credit cards now: each card's balance, limit and usage %, all cards together, the monthly usage "
+                        "plan (targets by month) and how much must come off the cards to be under this month's target."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_card_usage_plan",
+        "description": ("Save monthly targets for total card usage, e.g. 'December 90%, January 85%, February 80%' -> "
+                        "{\"2026-12\": 90, \"2027-01\": 85, \"2027-02\": 80}. A target of 0 removes that month."),
+        "input_schema": {"type": "object", "properties": {
+            "targets": {"type": "object", "description": "Month (YYYY-MM) -> target percent",
+                        "additionalProperties": {"type": "number"}}},
+            "required": ["targets"]},
     },
     {
         "name": "get_bank_balance",
