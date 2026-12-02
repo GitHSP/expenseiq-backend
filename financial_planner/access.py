@@ -8,7 +8,7 @@ one thing also blocked on the server is Aurora, since it uses the AI credits.
 from django.conf import settings
 from django.db import models
 
-PAGES = ["day", "dashboard", "expenses", "analytics", "payments", "accounts", "investments", "activity", "aurora"]
+PAGES = ["day", "dashboard", "expenses", "analytics", "payments", "accounts", "investments", "activity", "citizen", "aurora"]
 DEFAULT_PAGES = ["dashboard", "expenses", "payments", "analytics"]     # Aurora is off until the admin allows it
 
 

@@ -1181,7 +1181,70 @@ def tick_slot(user, title, date=None, done=True, **kwargs):
     return {"ok": True, "message": f"{'Ticked' if slot.done else 'Unticked'} {slot.title} ({slot.start:%H:%M})."}
 
 
+def _citizen_brief(user):
+    from financial_planner.citizen_views import overview
+    o = overview(user)
+    return {"pr_date": o["pr_date"], "days_counted": o["counted"]["total"], "needed": o["counted"]["needed"],
+            "days_left": o["counted"]["left"], "half_day_credit": o["counted"]["half_credit"],
+            "eligible_now": o["eligible_now"], "earliest_apply_date": o["eligible_on"],
+            "away_now": o["away_now"], "next_trip": o["next_trip"],
+            "trips": [{k: t[k] for k in ("left", "returned", "destination", "reason", "days_away")} for t in o["trips"][:30]],
+            "address_gaps": o["gaps"]["addresses"], "work_study_gaps": o["gaps"]["activities"],
+            "days_by_country": o["countries"]}
+
+
+def get_citizenship(user, **kwargs):
+    """Citizenship record: days in Canada counted, earliest date to apply, trips, gaps."""
+    return {"ok": True, **_citizen_brief(user)}
+
+
+def add_trip(user, left, destination, returned=None, reason="vacation", notes="", **kwargs):
+    """A trip outside Canada (past or planned)."""
+    from financial_planner.citizen_models import Trip
+    from financial_planner.citizen_views import Bad, KINDS
+    try:
+        values = KINDS["trips"]["fields"]({"left": left, "returned": returned, "destination": destination,
+                                            "reason": reason, "notes": notes})
+    except Bad as e:
+        return {"ok": False, "message": str(e)}
+    if values["returned"] and values["returned"] < values["left"]:
+        return {"ok": False, "message": "The return date is before the date you left."}
+    Trip.objects.create(user=user, **values)
+    brief = _citizen_brief(user)
+    return {"ok": True, "message": f"Trip to {values['destination']} saved.",
+            "earliest_apply_date": brief["earliest_apply_date"], "days_counted": brief["days_counted"]}
+
+
+def update_trip(user, destination=None, left=None, returned=None, new_left=None, **kwargs):
+    """Change a trip (most often: add the date you came back). Finds it by its
+    departure date, or else the latest trip to that destination."""
+    from financial_planner.citizen_models import Trip
+    from financial_planner.citizen_views import Bad, _date
+    try:
+        qs = Trip.objects.filter(user=user)
+        if left:
+            qs = qs.filter(left=_date(left, "left"))
+        if destination:
+            qs = qs.filter(destination__icontains=destination.strip())
+        trip = qs.order_by("-left").first()
+        if not trip:
+            return {"ok": False, "message": "I couldn't find that trip."}
+        if new_left:
+            trip.left = _date(new_left, "new_left")
+        if returned is not None:
+            trip.returned = _date(returned, "returned")
+    except Bad as e:
+        return {"ok": False, "message": str(e)}
+    if trip.returned and trip.returned < trip.left:
+        return {"ok": False, "message": "The return date is before the date you left."}
+    trip.save()
+    brief = _citizen_brief(user)
+    return {"ok": True, "message": f"Trip to {trip.destination} updated.",
+            "earliest_apply_date": brief["earliest_apply_date"], "days_counted": brief["days_counted"]}
+
+
 TOOL_HANDLERS = {
+    "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
     "calculate": calculate,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
@@ -1236,6 +1299,7 @@ MUTATING_TOOLS = {
     "add_rule", "delete_rule", "set_budget", "delete_budget", "remember", "forget",
     "update_investment_value", "add_chit_payment", "add_goal", "add_to_goal", "delete_goal",
     "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
+    "add_trip", "update_trip",
 }
 
 
@@ -1293,6 +1357,35 @@ TOOL_SCHEMAS = [
                         "no names clears them. The checklist's extra payment and payoff plans follow it."),
         "input_schema": {"type": "object", "properties": {
             "names": {"type": "array", "items": {"type": "string"}, "description": "Debts in order, first = first."}}},
+    },
+    {
+        "name": "get_citizenship",
+        "description": ("The user's Canadian citizenship record: days in Canada counted toward 1,095 (last 5 years, "
+                        "half days before PR up to 365), earliest date they could apply, trips outside Canada, days "
+                        "per country, and gaps in their address or work/study history. Use for 'when can I apply for "
+                        "citizenship?', 'how many days have I been out of Canada?'. Remind them IRCC's calculator decides."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "add_trip",
+        "description": ("Save a trip outside Canada, past or planned: 'flying to India on the 15th, back Jan 5'. "
+                        "left = the day they leave Canada, returned = the day they land back (omit if unknown)."),
+        "input_schema": {"type": "object", "properties": {
+            "left": {"type": "string", "description": "YYYY-MM-DD"},
+            "returned": {"type": "string", "description": "YYYY-MM-DD, or omit if not known yet"},
+            "destination": {"type": "string", "description": "Country (or countries)"},
+            "reason": {"type": "string", "enum": ["vacation", "family", "work", "study", "other"]},
+            "notes": {"type": "string"}},
+            "required": ["left", "destination"]},
+    },
+    {
+        "name": "update_trip",
+        "description": ("Change a saved trip, usually to add the return date ('I'm back from India'). Finds the trip "
+                        "by its departure date (left) or the latest one to that destination."),
+        "input_schema": {"type": "object", "properties": {
+            "destination": {"type": "string"}, "left": {"type": "string", "description": "YYYY-MM-DD the trip started"},
+            "returned": {"type": "string", "description": "YYYY-MM-DD back in Canada"},
+            "new_left": {"type": "string", "description": "YYYY-MM-DD, to fix the departure date"}}},
     },
     {
         "name": "log_smoke",

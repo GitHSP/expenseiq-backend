@@ -9,7 +9,8 @@ from django.db import models
 
 class Document(models.Model):
     KINDS = [("policy", "Policy / contract"), ("illustration", "Illustration"), ("statement", "Statement"),
-             ("receipt", "Receipt"), ("other", "Other")]
+             ("receipt", "Receipt"), ("identity", "ID / immigration"), ("travel", "Travel"),
+             ("other", "Other")]
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="documents")
     name = models.CharField(max_length=150)
     kind = models.CharField(max_length=15, choices=KINDS, default="other")

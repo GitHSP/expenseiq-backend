@@ -44,6 +44,8 @@ class DocumentListView(APIView):
         for field in ("investment", "account", "statement"):
             if request.query_params.get(field):
                 qs = qs.filter(**{f"{field}_id": request.query_params[field]})
+        if request.query_params.get("kinds"):                   # e.g. ?kinds=identity,travel
+            qs = qs.filter(kind__in=request.query_params["kinds"].split(","))
         return Response([doc_json(d) for d in qs[:200]])
 
     def post(self, request):
