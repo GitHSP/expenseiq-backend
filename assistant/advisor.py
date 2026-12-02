@@ -367,8 +367,8 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
                    "monthly_interest_now": _money(c["balance"] * c["apr"] / 1200),
                    **({"above_last_statement": {"statement_balance": _money(c["floor"]["statement_balance"]),
                                                 "pay_at_least_this_month": _money(c["floor"]["floor"]),
-                                                "rule": "Planner balance is above the last statement: pay enough to end $50 below "
-                                                        "the statement balance after this month's interest."}} if c.get("floor") else {})}
+                                                "rule": "Planner balance is above the last statement: pay enough for the next bill, "
+                                                        "interest included, to be $50 below the last statement."}} if c.get("floor") else {})}
                   for c in sorted(cards, key=lambda c: -c["apr"])],
         "total_owed": _money(sum((c["balance"] for c in cards), D0)),
         "total_minimums": _money(total_min),

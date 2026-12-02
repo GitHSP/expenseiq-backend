@@ -1481,7 +1481,10 @@ TOOL_SCHEMAS = [
     {
         "name": "get_card_status",
         "description": ("Credit cards now: each card's balance, limit and usage %, all cards together, the monthly usage "
-                        "plan (targets by month) and how much must come off the cards to be under this month's target."),
+                        "plan (targets by month) and how much must come off the cards to be under this month's target. "
+                        "months: each planned month with interest included (this month's interest is already in the Planner "
+                        "balances; each later month adds interest_added) and pay_off for that month. Use months for any "
+                        "'how much in January / February' answer instead of working it out."),
         "input_schema": {"type": "object", "properties": {}},
     },
     {
