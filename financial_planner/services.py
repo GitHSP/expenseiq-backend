@@ -431,6 +431,7 @@ def get_or_create_month_plan(user, year, month):
         if previous:
             gap = (year * 12 + month) - (previous.year * 12 + previous.month)
             _apply_monthly_interest(user, gap, f"{MONTH_NAMES[month - 1]} {year}")
+        sync_card_dates(user)
         items, _ = sync_month_checklist(plan)
         log_activity(
             user, "plan", "started", f"{MONTH_NAMES[month - 1]} {year}", object_id=plan.id,
@@ -476,6 +477,15 @@ def delete_debt(debt):
     sync_current_month(user)
 
 
+def sync_card_dates(user):
+    """Every card's due day, minimum and limit from its newest statement
+    (linking the card to its Planner debt if it isn't yet)."""
+    from expenses.card_debts import sync_debt
+    from expenses.models import Account
+    for account in Account.objects.filter(user=user, kind="credit_card", closed=False):
+        sync_debt(account)
+
+
 def generate_checklist(user):
     """
     (Re)build this month's checklist from the user's recurring items and
@@ -490,6 +500,7 @@ def generate_checklist(user):
     ):
         raise ValueError("Nothing to build a checklist from. Add debts or recurring payments first.")
 
+    sync_card_dates(user)
     plan, _ = get_or_create_current_plan(user)
     items, top_debt = sync_month_checklist(plan)
     return plan, items, top_debt
@@ -543,6 +554,11 @@ def refresh_average_pay(user, only=None):
             return paid if share is None else share
 
         average = (sum(part(d) for d in deposits) / len(deposits)).quantize(Decimal("0.01"))
+        # Pay every week or two: the paydays count from the latest deposit.
+        if rec.category == "income" and rec.frequency in ("weekly", "biweekly") and rec.anchor_date != deposits[0].date:
+            rec.anchor_date = deposits[0].date
+            rec.save(update_fields=["anchor_date", "updated_at"])
+            changed = True
         if (rec.amount, rec.average_of, rec.original_currency) != (average, len(deposits), ""):
             rec.amount, rec.average_of = average, len(deposits)
             rec.original_amount, rec.original_currency = None, ""      # statements are in CAD

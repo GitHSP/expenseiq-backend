@@ -1274,6 +1274,47 @@ def set_card_usage_plan(user, targets=None, step_down=None, strategy=None, **kwa
             "to_pay_off_this_month": status.get("to_pay_off_this_month")}
 
 
+def get_before_payday(user, **kwargs):
+    """What has to be paid before the next paycheque (card payments by their
+    pay-by date, 5 business days early), and what's in the bank."""
+    from financial_planner.day_views import local_now
+    from financial_planner.paydates import before_payday
+    out = {"ok": True, **before_payday(user, local_now(user).date())}
+    try:
+        from expenses.account_views import available_for
+        out["bank_available"] = available_for(user).get("total_available")
+    except Exception:
+        pass
+    return out
+
+
+def get_credit_score(user, **kwargs):
+    """Latest Equifax/TransUnion scores the user entered, and the outlook."""
+    from financial_planner.credit import summary
+    from financial_planner.day_views import local_now
+    out = summary(user, local_now(user).date())
+    out["ok"] = True
+    out["note"] = ("Outlook ranges are rough estimates from card usage only (the bureaus' formulas aren't public); "
+                   "show them as ranges and say so. A month's payments show in the score about a month later.")
+    return out
+
+
+def add_credit_score(user, bureau, score, as_of=None, **kwargs):
+    from financial_planner.credit import BUREAUS, CreditScore
+    from financial_planner.day_views import local_now
+    if bureau not in dict(BUREAUS):
+        return {"ok": False, "message": "bureau is equifax (Borrowell) or transunion (Credit Karma)."}
+    try:
+        score = int(score)
+    except (TypeError, ValueError):
+        return {"ok": False, "message": "The score must be a number."}
+    if not 300 <= score <= 900:
+        return {"ok": False, "message": "Canadian scores are between 300 and 900."}
+    day = _parse_date(as_of) if as_of else local_now(user).date()
+    CreditScore.objects.update_or_create(user=user, bureau=bureau, as_of=day, defaults={"score": score})
+    return {"ok": True, "message": f"Saved {dict(BUREAUS)[bureau]} {score} on {day}."}
+
+
 def get_encouragement(user, topic=None, **kwargs):
     """Lines and tips for a craving or a hard day, plus the smoke-free streak."""
     from financial_planner.day_views import local_now, smoke_json
@@ -1300,6 +1341,7 @@ def get_daily_brief(user, **kwargs):
         "bank": lambda: get_bank_balance(user),
         "cards": lambda: get_card_status(user),
         "alerts": lambda: get_alerts(user),
+        "before_next_paycheque": lambda: get_before_payday(user),
         "thought_for_today": lambda: thought_for_today(today),
         "smoke_free": lambda: {k: v for k, v in smoke_json(user, today).items() if k in ("used", "streak", "best", "saved", "smoked_today")},
         "citizenship": lambda: {k: v for k, v in _citizen_brief(user).items()
@@ -1379,7 +1421,8 @@ def update_trip(user, destination=None, left=None, returned=None, new_left=None,
 
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
-    "get_daily_brief": get_daily_brief, "get_encouragement": get_encouragement, "get_card_status": get_card_status, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
+    "get_daily_brief": get_daily_brief, "get_encouragement": get_encouragement,
+    "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
@@ -1434,7 +1477,7 @@ MUTATING_TOOLS = {
     "add_rule", "delete_rule", "set_budget", "delete_budget", "remember", "forget",
     "update_investment_value", "add_chit_payment", "add_goal", "add_to_goal", "delete_goal",
     "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
-    "add_trip", "update_trip", "update_bank_balance", "set_card_usage_plan",
+    "add_trip", "update_trip", "update_bank_balance", "set_card_usage_plan", "add_credit_score",
 }
 
 
@@ -1499,6 +1542,30 @@ TOOL_SCHEMAS = [
                         "bank balance and what's available, credit card balances and usage against this month's usage target, alerts, and citizenship days / next trip. Use for 'good morning', "
                         "'brief me', 'what's on today?', 'what do I need to know?'."),
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_before_payday",
+        "description": ("What has to be paid before the next paycheque: this month's unpaid payments and next month's "
+                        "planned ones, card payments by their pay-by date (5 business days before the due date), the "
+                        "total, the payday, and the bank's available money. Use for 'what do I need before payday', "
+                        "'can I cover next month's bills', and near the end of the month."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_credit_score",
+        "description": ("The credit scores the user entered (Equifax via Borrowell, TransUnion via Credit Karma), the change "
+                        "since the last one, card usage now, cards over 90%, and an outlook: the month their card plan gets "
+                        "usage under 90/70/50/30% and a rough score range about a month later. Ranges are estimates."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "add_credit_score",
+        "description": "Save a credit score the user read in Borrowell (equifax) or Credit Karma (transunion).",
+        "input_schema": {"type": "object", "properties": {
+            "bureau": {"type": "string", "enum": ["equifax", "transunion"]},
+            "score": {"type": "integer"},
+            "as_of": {"type": "string", "description": "ISO date the score is from; defaults to today."}},
+            "required": ["bureau", "score"]},
     },
     {
         "name": "get_encouragement",

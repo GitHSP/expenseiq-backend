@@ -236,10 +236,15 @@ def get_alerts(user, as_of_month=None, **kwargs):
         if card["payment_due"] and card["minimum_payment"]:
             due = date.fromisoformat(card["payment_due"])
             paid = Decimal(card["paid_since"]) + _ticked_since(a, card["statement_end"])
-            if date.today() <= due <= date.today() + timedelta(days=10) and paid < Decimal(card["minimum_payment"]):
-                alerts.append({"type": "payment_due", "severity": "warning",
-                               "title": f"{a.name}: ${card['minimum_payment']} due {due:%b} {due.day}",
-                               "detail": f"No payment of at least the minimum found since the {card['statement_end']} statement."})
+            # Two weeks ahead: the pay-by date is about a week before the due date.
+            if date.today() <= due <= date.today() + timedelta(days=14) and paid < Decimal(card["minimum_payment"]):
+                from financial_planner.paydates import business_days_before
+                by = business_days_before(due)
+                alerts.append({"type": "payment_due", "severity": "danger" if by <= date.today() else "warning",
+                               "title": f"{a.name}: ${card['minimum_payment']} due {due:%b} {due.day}, pay by {by:%b} {by.day}",
+                               "detail": f"Pay at least 5 business days early so it posts in time. No payment of at least "
+                                         f"the minimum found since the {card['statement_end']} statement.",
+                               "pay_by": by.isoformat()})
 
     # Overdraft risk: pre-authorized debits due before the next pay vs the chequing balance.
     alerts += _overdraft_risk(user, txs)

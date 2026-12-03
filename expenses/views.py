@@ -289,7 +289,8 @@ class StatementImportView(APIView):
             from .rules import apply_all_rules
             apply_all_rules(request.user)
             from financial_planner.services import refresh_average_pay, sync_current_month
-            if refresh_average_pay(request.user):
+            # New pay or a card's new due day / minimum: this month's payments follow.
+            if refresh_average_pay(request.user) or debts_updated:
                 sync_current_month(request.user)
 
         expenses = sum(1 for s in serializers_to_save if isinstance(s, ExpenseSerializer))

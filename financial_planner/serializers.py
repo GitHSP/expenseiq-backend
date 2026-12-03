@@ -102,9 +102,20 @@ class ChecklistItemSerializer(serializers.ModelSerializer):
             'amount', 'original_amount', 'original_currency', 'due_day', 'category',
             'is_auto_debit', 'is_completed',
             'completed_at', 'sort_order', 'linked_debt',
-            'recurring_item', 'paid_amount',
+            'recurring_item', 'paid_amount', 'pay_by',
         ]
         read_only_fields = ['id', 'completed_at', 'recurring_item', 'paid_amount']
+
+    # Card and loan payments: 5 business days before the due date.
+    pay_by = serializers.SerializerMethodField()
+
+    def get_pay_by(self, obj):
+        from .paydates import pay_by
+        plan = getattr(obj, "monthly_plan", None)
+        if plan is None or obj.category not in ("debt_min", "debt_extra"):
+            return None
+        d = pay_by(obj.category, plan.year, plan.month, obj.due_day)
+        return d.isoformat() if d else None
 
     def validate(self, attrs):
         return clean_original(attrs, self.instance)

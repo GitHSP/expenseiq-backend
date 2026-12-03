@@ -583,6 +583,53 @@ class NetWorthView(APIView):
         return Response({"banks": banks, "debts": debts, "investments": investments, "history": trend})
 
 
+class BeforePaydayView(APIView):
+    """GET: what has to be paid before the next paycheque, and the bank's
+    available money. end_of_month: no pay left this month."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from assistant.tools import get_before_payday
+        return Response(get_before_payday(request.user))
+
+
+class CreditScoreView(APIView):
+    """GET: the latest score per bureau, history and the outlook as card usage
+    comes down. POST {bureau, score, as_of}: a score read in Borrowell or
+    Credit Karma (one per bureau per day; the same day replaces it)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .credit import summary
+        from .day_views import local_now
+        return Response(summary(request.user, local_now(request.user).date()))
+
+    def post(self, request):
+        from datetime import date as _date
+        from .credit import BUREAUS, CreditScore
+        bureau = request.data.get("bureau")
+        if bureau not in dict(BUREAUS):
+            return Response({"error": "bureau must be equifax or transunion."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            score = int(request.data.get("score"))
+            as_of = _date.fromisoformat(str(request.data.get("as_of")))
+        except (TypeError, ValueError):
+            return Response({"error": "Give the score and the date it's from."}, status=status.HTTP_400_BAD_REQUEST)
+        if not 300 <= score <= 900:
+            return Response({"error": "Canadian scores are between 300 and 900."}, status=status.HTTP_400_BAD_REQUEST)
+        CreditScore.objects.update_or_create(user=request.user, bureau=bureau, as_of=as_of, defaults={"score": score})
+        return self.get(request)
+
+
+class CreditScoreDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk):
+        from .credit import CreditScore
+        CreditScore.objects.filter(user=request.user, pk=pk).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class UsagePlanView(APIView):
     """GET: the cards against this month's usage target, and the plan.
     PUT {"targets": {"2026-12": 90, ...}}: set or change months (0 removes one).
