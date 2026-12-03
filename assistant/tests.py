@@ -586,7 +586,7 @@ class UsagePlanApiTests(TestCase):
 
 
 class BelowStatementTests(TestCase):
-    """A card above its last statement gets enough to end $50 below it, after interest."""
+    """Every card gets enough to end $50 below its last statement, after interest."""
 
     def setUp(self):
         from expenses.models import Account, Statement
@@ -621,6 +621,35 @@ class BelowStatementTests(TestCase):
         self.card.current_balance = Decimal("900")
         self.card.save()
         self.assertIsNone(statement_floor(self.card))
+
+    def test_at_the_statement_balance_it_still_pays_interest_and_50(self):
+        from financial_planner.usage_plan import statement_floor
+        self.card.current_balance = Decimal("1000")
+        self.card.save()
+        f = statement_floor(self.card, date(2026, 11, 20))       # next bill's interest: 1,000 x 2% = 20
+        self.assertEqual(f["floor"], Decimal("70"))
+
+    def test_planner_uses_it_with_avalanche_too(self):
+        from financial_planner.models import ChecklistItem, MonthlyPlan
+        from financial_planner.services import sync_month_checklist
+        with mock.patch("django.utils.timezone.localdate", return_value=date(2026, 12, 2)):
+            sync_month_checklist(MonthlyPlan.objects.create(user=self.user, year=2026, month=12))
+        row = ChecklistItem.objects.get(monthly_plan__user=self.user, category="debt_min", linked_debt=self.card)
+        self.assertEqual(row.amount, Decimal("250"))
+        self.assertIn("$50 below statement", row.label)
+
+    def test_mark_paid_without_changing_the_balance(self):
+        from financial_planner.models import ChecklistItem, MonthlyPlan
+        from financial_planner.services import sync_month_checklist
+        sync_month_checklist(MonthlyPlan.objects.create(user=self.user, year=2026, month=12))
+        row = ChecklistItem.objects.get(monthly_plan__user=self.user, category="debt_min", linked_debt=self.card)
+        api = APIClient()
+        api.force_authenticate(self.user)
+        r = api.post(f"/api/fp/checklist/{row.id}/toggle/", {"adjust_balance": False}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        row.refresh_from_db(); self.card.refresh_from_db()
+        self.assertTrue(row.is_completed)
+        self.assertEqual(self.card.current_balance, Decimal("1200"))
 
     def test_card_payments_plan_uses_it(self):
         from .advisor import plan_card_payments

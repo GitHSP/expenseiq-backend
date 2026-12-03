@@ -250,7 +250,8 @@ class ChecklistItemToggleView(APIView):
                 return Response({"error": "amount must be a number."}, status=status.HTTP_400_BAD_REQUEST)
             if not paid.is_finite() or not Decimal("0") < paid < Decimal("100000000"):
                 return Response({"error": "amount must be more than 0."}, status=status.HTTP_400_BAD_REQUEST)
-        item, debt, fund = toggle_checklist_item(item, paid=paid)
+        adjust = request.data.get("adjust_balance", True) is not False
+        item, debt, fund = toggle_checklist_item(item, paid=paid, adjust=adjust)
 
         return Response({
             "item":         ChecklistItemSerializer(item).data,
@@ -662,7 +663,7 @@ class UsagePlanView(APIView):
                     step_down(request.user, steps.get("start"), steps.get("step"), steps.get("months", 6),
                               today=local_now(request.user).date())
                 if strategy is not None:
-                    set_strategy(request.user, strategy)
+                    set_strategy(request.user, strategy, today=local_now(request.user).date())
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         sync_current_month(request.user)

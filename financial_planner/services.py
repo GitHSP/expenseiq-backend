@@ -16,7 +16,7 @@ MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
                "August", "September", "October", "November", "December"]
 
 
-def toggle_checklist_item(item, paid=None):
+def toggle_checklist_item(item, paid=None, adjust=True):
     """
     Toggle a ChecklistItem's is_completed flag and apply the same side
     effects the app has always had:
@@ -26,6 +26,8 @@ def toggle_checklist_item(item, paid=None):
         fund (capped at the target)
     Unticking never triggers these side effects. `paid` (CAD) is what was
     actually paid when it differs from the planned amount, e.g. extra on a card.
+    adjust=False marks it paid without touching the debt's balance (the next
+    statement upload brings the real balance in).
 
     Returns (item, debt_updated_or_None, fund_updated_or_None) — the debt
     and fund are the actual model instances (callers serialize as needed).
@@ -48,6 +50,7 @@ def toggle_checklist_item(item, paid=None):
     with activity_context(reason=f'Ticked "{item.label}"'):
 
         if (
+            adjust and
             item.linked_debt and
             item.amount and
             item.category in ["debt_min", "debt_extra"]
@@ -212,6 +215,23 @@ def _desired_items(user, year=None, month=None):
             due_day=debt.due_day, category="debt_min",
             is_auto_debit=False, linked_debt=debt,
         )))
+
+    # Every card pays at least enough to end $50 below its last statement,
+    # with the next bill's interest included (whichever way the cards are paid).
+    from .usage_plan import statement_floor
+    for debt in debts:
+        if debt.debt_type != "credit_card":
+            continue
+        floor = statement_floor(debt)
+        row = next((f for _, f in desired
+                    if f["category"] == "debt_min" and f.get("linked_debt") is not None and f["linked_debt"].id == debt.id), None)
+        if not floor or row is None:
+            continue
+        want = min(floor["floor"], debt.current_balance + floor["interest"])
+        if want > row["amount"]:
+            row["amount"] = want
+            row["label"] = f"{debt.name} payment ($50 below statement)"
+            row["original_amount"], row["original_currency"] = None, ""
 
     # Whatever is left after every planned payment goes to the avalanche target.
     income = sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))

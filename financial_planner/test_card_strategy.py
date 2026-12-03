@@ -51,6 +51,9 @@ class CardStrategyTests(TestCase):
         self.assertEqual(items[("Visa", "debt_min")], Decimal("30.00"))
 
     def test_no_target_this_month_falls_back_to_avalanche(self):
+        # Targets only from next month (so none are filled in): this month is avalanche.
+        from .usage_plan import _add_months
+        UsageTarget.objects.create(user=self.user, month=_add_months(self.month, 1), target=90)
         self.client.put("/api/fp/usage-plan/", {"strategy": "usage"}, format="json")
         self.assertIn(("Store Card", "debt_extra"), self.items())
 
@@ -65,3 +68,27 @@ class CardStrategyTests(TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["strategy"], "usage")
         self.assertEqual([p["target"] for p in r["plan"]][:3], [90, 85, 80])
+
+
+class StrategyFillsTargetsTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="st@example.test", username="st", password="x-Test-12345")
+
+    def test_choosing_usage_fills_in_the_5_percent_steps(self):
+        from .usage_plan import set_strategy
+        filled = set_strategy(self.user, "usage", today=date(2026, 12, 3))
+        targets = list(UsageTarget.objects.filter(user=self.user).values_list("month", "target"))
+        self.assertEqual(targets[:3], [(date(2026, 12, 1), 90), (date(2027, 1, 1), 85), (date(2027, 2, 1), 80)])
+        self.assertEqual(len(targets), 12)
+        self.assertTrue(filled)
+
+    def test_existing_targets_are_kept(self):
+        from .usage_plan import set_strategy, set_targets
+        set_targets(self.user, {"2026-12": 60})
+        self.assertIsNone(set_strategy(self.user, "usage", today=date(2026, 12, 3)))
+        self.assertEqual(list(UsageTarget.objects.filter(user=self.user).values_list("target", flat=True)), [60])
+
+    def test_avalanche_fills_nothing(self):
+        from .usage_plan import set_strategy
+        set_strategy(self.user, "avalanche", today=date(2026, 12, 3))
+        self.assertFalse(UsageTarget.objects.filter(user=self.user).exists())

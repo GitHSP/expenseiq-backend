@@ -34,10 +34,21 @@ def get_strategy(user):
     return CardStrategy.objects.filter(user=user).values_list("mode", flat=True).first() or "avalanche"
 
 
-def set_strategy(user, mode):
+DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS = 90, 5, 12
+
+
+def set_strategy(user, mode, today=None):
+    """Picking the usage plan with no targets from this month on fills them in:
+    90% this month, 5% lower each month (down to 30%), so the Planner always
+    has a target to follow. Returns the targets filled in, or None."""
+    from django.utils import timezone
     if mode not in dict(CardStrategy.MODES):
         raise ValueError("Pay cards by 'avalanche' or 'usage'.")
     CardStrategy.objects.update_or_create(user=user, defaults={"mode": mode})
+    first = month_start(today or timezone.localdate())
+    if mode == "usage" and not UsageTarget.objects.filter(user=user, month__gte=first).exists():
+        return step_down(user, DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS, today)
+    return None
 
 
 STEP_FLOOR = 30          # below 30% usage is where card usage stops hurting
@@ -188,9 +199,9 @@ BELOW_STATEMENT = Decimal("50")
 
 
 def statement_floor(debt, today=None):
-    """A card that's gone up since its last statement (Planner balance above the
-    statement balance) has to come down to at least $50 below that statement on
-    the next bill, interest included. What to pay for that, or None.
+    """Every card has to come down to at least $50 below its last statement on
+    the next bill, interest included. What to pay for that, or None (no
+    statement, or already that low).
     The Planner adds a month's interest when each month starts. If the last
     statement is from an earlier month, the next bill's interest is already in
     the Planner balance; if a statement already came this month, the next
@@ -200,12 +211,14 @@ def statement_floor(debt, today=None):
     today = today or timezone.localdate()
     st = (Statement.objects.filter(account__debt=debt, new_balance__isnull=False)
           .order_by("-period_end", "-id").first())
-    if not st or debt.current_balance <= st.new_balance:
+    if not st:
         return None
     pending = st.period_end >= month_start(today)
     interest = (debt.current_balance * debt.annual_interest_rate / 1200).quantize(Decimal("0.01")) if pending else Decimal("0")
     aim = max(st.new_balance - BELOW_STATEMENT, Decimal("0"))
     floor = (debt.current_balance + interest - aim).quantize(Decimal("1"), rounding=ROUND_UP)
+    if floor <= 0:
+        return None
     return {"statement_balance": st.new_balance, "statement_date": st.period_end.isoformat(),
             "interest": interest, "interest_already_in_balance": not pending, "aim": aim, "floor": floor}
 
@@ -214,7 +227,7 @@ def split_payments(cards, need, today=None):
     """What to pay each card this month so the cards come down by `need`: every
     card gets its minimum, then the rest goes to the highest interest rate first
     (never more than a card owes). Cards without a limit just get their minimum.
-    A card that's above its last statement gets at least enough to end $50 below it."""
+    Every card gets at least enough to end $50 below its last statement."""
     floors = {c.id: statement_floor(c, today) for c in cards}
     pay = {c.id: min(max(c.minimum_payment, floors[c.id]["floor"] if floors[c.id] else 0),
                      c.current_balance + (floors[c.id]["interest"] if floors[c.id] else 0))
