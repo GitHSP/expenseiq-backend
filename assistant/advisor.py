@@ -63,7 +63,9 @@ def _month_figures(user, ym):
     from expenses.models import MerchantRule
     from expenses.rules import bill_share, shares_set
     shared = _shared_rules(user)
+    from expenses.statements_only import is_on
     words = income_words(user)
+    saved_only = is_on(user)
     bill_rules = list(MerchantRule.objects.filter(user=user, treat_as="bill"))
     at_share = shares_set(user)
     income = spent = contributions = D0
@@ -78,7 +80,7 @@ def _month_figures(user, ym):
             continue
         if r["amount"] > 0 and r["account_kind"] != "credit_card":
             text = f"{r['title']} {r['description']}"
-            if counts_as_income(r.get("kind"), text, words):
+            if counts_as_income(r.get("kind"), text, words, saved_only):
                 income += r["amount"]
                 continue
             if deposit_class(text, words) != "refund":

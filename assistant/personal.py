@@ -26,8 +26,8 @@ def add_rule(user, match, rename_to="", category="", treat_as="", my_share="", *
                 "My share must be an amount like 625 or a percent like 25%."}
     if len(match) < 3:
         return {"ok": False, "message": "Give at least 3 characters of the merchant/description to match."}
-    if treat_as not in ("", "transfer", "spending", "shared", "bill"):
-        return {"ok": False, "message": "treat_as must be 'transfer', 'spending', 'shared', 'bill' or empty."}
+    if treat_as not in ("", "transfer", "spending", "shared", "bill", "friend"):
+        return {"ok": False, "message": "treat_as must be 'transfer', 'spending', 'shared', 'bill', 'friend' or empty."}
     from expenses.categories import usable
     valid = set(usable(user)) | {c[0] for c in Income.CATEGORIES}
     if category and category not in valid:
@@ -45,6 +45,7 @@ def add_rule(user, match, rename_to="", category="", treat_as="", my_share="", *
                          "treated as money moving between your own accounts" if rule.treat_as == "transfer" else
                          "counted as real spending/income" if rule.treat_as == "spending" else
                          "their share of shared bills (not income; it lowers your spending)" if rule.treat_as == "shared" else
+                         "money from a friend (not income)" if rule.treat_as == "friend" else
                          ("a shared bill you pay in full (roommates pay you back)"
                           + (f"; your share {my_share} is what counts as your expense" if my_share else ""))
                          if rule.treat_as == "bill" else "") if p]

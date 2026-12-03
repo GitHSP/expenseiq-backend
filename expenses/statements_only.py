@@ -6,6 +6,10 @@ statement rows that were skipped as "Already recorded" because of one of
 those typed entries become the expense instead (keeping the category the
 user picked). Expenses imported from statements stay as they are.
 
+Income works the same way: income typed in is removed, and every deposit on
+a bank account becomes income, except own transfers, refunds, roommates'
+shares of the bills and money from friends (a "friend" rule).
+
 After the switch, anything typed in is `pending`: it counts right away, and
 when a statement with the same charge (same amount, a few days apart) is
 uploaded, the statement row replaces it. An entry marked as not on a
@@ -18,7 +22,7 @@ from django.db.models import Sum
 
 from activity.context import activity_context, log_activity
 
-from .models import Expense, StatementsOnly, StatementTransaction
+from .models import Expense, Income, StatementsOnly, StatementTransaction
 
 MATCH_DAYS = 5          # a card charge can post a few days after the purchase
 IMPORTED = "Imported from"
@@ -32,6 +36,46 @@ def typed_in(user):
     """Expenses that didn't come from a statement."""
     linked = StatementTransaction.objects.filter(user=user, expense__isnull=False).values("expense_id")
     return Expense.objects.filter(user=user).exclude(id__in=linked).exclude(notes__startswith=IMPORTED)
+
+
+def typed_in_income(user):
+    """Income that didn't come from a statement."""
+    linked = StatementTransaction.objects.filter(user=user, income__isnull=False).values("income_id")
+    return Income.objects.filter(user=user).exclude(id__in=linked).exclude(notes__startswith=IMPORTED)
+
+
+def _deposits(user, manual_income):
+    """Deposits on bank accounts that become income: [(row, category)].
+    Rows already recorded by hand take that entry's category; rows that are
+    only a copy from an overlapping statement are left out."""
+    from .income_policy import deposit_class, income_category, income_words, is_charge
+    from .rules import is_shared, shared_matchers
+    words = income_words(user)
+    not_income = shared_matchers(user) + shared_matchers(user, "friend")
+    rows = (StatementTransaction.objects.filter(user=user, amount__gt=0, income__isnull=True,
+                                                kind__in=("skipped", "duplicate"))
+            .exclude(account__kind="credit_card").order_by("date", "id"))
+    seen = {(t.date, t.amount, t.description.lower()) for t in StatementTransaction.objects.filter(
+        user=user, amount__gt=0, kind="income").exclude(account__kind="credit_card")}
+    by_amount = {}
+    for i in manual_income:
+        by_amount.setdefault(i.amount, []).append(i)
+    used, out = set(), []
+    for tx in rows:
+        text = f"{tx.title} {tx.description}"
+        key = (tx.date, tx.amount, tx.description.lower())
+        if key in seen or is_shared(text, not_income) or deposit_class(text, words, True) != "income":
+            continue
+        typed = _closest(by_amount.get(tx.amount, []), tx.amount, tx.date, used)
+        if tx.kind == "duplicate" and not typed:
+            continue                          # recorded already, from another statement
+        if typed:
+            used.add(typed.id)
+        if is_charge(text) and "interest" not in text.lower():
+            continue                          # a fee coming back
+        seen.add(key)
+        out.append((tx, typed.category if typed else income_category(text, words)))
+    return out
 
 
 def _closest(candidates, amount, day, used):
@@ -72,7 +116,13 @@ def preview(user):
     manual = list(typed_in(user).order_by("date"))
     pairs = _matches(user, manual)
     total = sum((e.amount for e in manual), Decimal("0"))
+    typed_income = list(typed_in_income(user))
+    deposits = _deposits(user, typed_income)
     return {
+        "income_typed_in": len(typed_income),
+        "income_typed_in_total": str(sum((i.amount for i in typed_income), Decimal("0"))),
+        "deposits_to_income": len(deposits),
+        "deposits_to_income_total": str(sum((tx.amount for tx, _ in deposits), Decimal("0"))),
         "on": is_on(user),
         "since": StatementsOnly.objects.filter(user=user).values_list("since", flat=True).first(),
         "typed_in": len(manual),
@@ -91,7 +141,7 @@ def switch_on(user):
     into expenses, and mark new typed-in expenses temporary from now on."""
     manual = list(typed_in(user))
     pairs = _matches(user, manual)
-    with transaction.atomic(), activity_context(source="app", quiet={"expense"}):
+    with transaction.atomic(), activity_context(source="app", quiet={"expense", "income"}):
         for tx, e in pairs:
             tx.expense = Expense.objects.create(
                 user=user, title=tx.title, amount=-tx.amount, category=e.category or tx.category or "Other",
@@ -102,17 +152,41 @@ def switch_on(user):
         total = removed.aggregate(s=Sum("amount"))["s"] or Decimal("0")
         count = removed.count()
         removed.delete()
+        # Income: every deposit counts (except refunds, own transfers, roommates, friends).
+        typed_income = list(typed_in_income(user))
+        deposits = _deposits(user, typed_income)
+        for tx, category in deposits:
+            tx.income = Income.objects.create(user=user, title=tx.title, amount=tx.amount, category=category,
+                                              date=tx.date, notes=f"{IMPORTED} {tx.statement.filename}")
+            tx.kind, tx.category = "income", category
+            tx.save(update_fields=["income", "kind", "category"])
+        income_removed = Income.objects.filter(id__in=[i.id for i in typed_income])
+        income_total = income_removed.aggregate(s=Sum("amount"))["s"] or Decimal("0")
+        income_count = income_removed.count()
+        income_removed.delete()
         StatementsOnly.objects.get_or_create(user=user)
     added = sum((-tx.amount for tx, _ in pairs), Decimal("0"))
     log_activity(
         user, "expense", "deleted", f"Switched to statements only: {count} typed-in expenses removed",
         changes=[{"field": "amount", "label": "Removed", "before": str(total), "after": None, "money": True}],
         details={"removed": count, "removed_total": str(total), "from_statements": len(pairs),
-                 "from_statements_total": str(added)},
+                 "from_statements_total": str(added), "income_removed": income_count,
+                 "income_removed_total": str(income_total), "deposits_to_income": len(deposits)},
         source="app", reason="Expenses now follow the uploaded statements",
     )
+    deposit_total = sum((tx.amount for tx, _ in deposits), Decimal("0"))
+    if income_count or deposits:
+        log_activity(
+            user, "income", "deleted", f"Switched to statements only: {income_count} typed-in income entries removed",
+            changes=[{"field": "amount", "label": "Removed", "before": str(income_total), "after": None, "money": True}],
+            details={"removed": income_count, "removed_total": str(income_total),
+                     "deposits_to_income": len(deposits), "deposits_to_income_total": str(deposit_total)},
+            source="app", reason="Income now follows the deposits on the uploaded statements",
+        )
     return {"removed": count, "removed_total": str(total),
-            "from_statements": len(pairs), "from_statements_total": str(added)}
+            "from_statements": len(pairs), "from_statements_total": str(added),
+            "income_removed": income_count, "income_removed_total": str(income_total),
+            "deposits_to_income": len(deposits), "deposits_to_income_total": str(deposit_total)}
 
 
 def switch_off(user):

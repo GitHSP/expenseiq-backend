@@ -1806,14 +1806,16 @@ TOOL_SCHEMAS = [
             "'Wealthsimple is my own account' - matching expense/income entries are removed since they weren't "
             "spending), as real spending (treat_as 'spending'), or as a roommate/friend paying their share of "
             "shared bills (treat_as 'shared', match their name as it appears in e-transfers), or as a shared bill "
-            "the user pays in full and roommates pay back (treat_as 'bill', e.g. rent, utilities). Applies to everything already imported and to "
+            "the user pays in full and roommates pay back (treat_as 'bill', e.g. rent, utilities), or as money from a friend "
+            "that isn't income (treat_as 'friend', match their name as it appears in e-transfers; with statements only, every other "
+            "deposit counts as income). Applies to everything already imported and to "
             "future imports. Use one of the app's categories."
         ),
         "input_schema": {"type": "object", "properties": {
             "match": {"type": "string", "description": "Text to look for, e.g. 'tim hortons', 'wealthsimple', 'AMZN'."},
             "rename_to": {"type": "string", "description": "Clean name, e.g. 'Amazon'."},
             "category": {"type": "string", "enum": EXPENSE_CATEGORIES + [c for c in INCOME_CATEGORIES if c not in EXPENSE_CATEGORIES]},
-            "treat_as": {"type": "string", "enum": ["", "transfer", "spending", "shared", "bill"],
+            "treat_as": {"type": "string", "enum": ["", "transfer", "spending", "shared", "bill", "friend"],
                          "description": "'shared' = money from someone paying their share of bills the user pays in full (a roommate's e-transfer for rent/utilities/WiFi): not income - it's taken off the user's spending."},
         }, "required": ["match"]},
     },

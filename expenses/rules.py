@@ -91,9 +91,11 @@ def apply_to_preview(user, preview, file_kinds=None):
     coming in is only ticked as income when it's pay, a government benefit or
     an ATM deposit (file_kinds: file index -> account kind)."""
     from .income_policy import deposit_class, income_words
+    from .income_policy import is_charge
+    from .statements_only import is_on
     rules = list(MerchantRule.objects.filter(user=user))
     words = income_words(user)
-    from .income_policy import is_charge
+    all_deposits = is_on(user)           # statements only: every deposit is income unless a rule says otherwise
     for row in preview:
         if Decimal(str(row.get("signed_amount") or 0)) < 0 and is_charge(f'{row["raw_description"]} {row["title"]}'):
             row["not_expense"] = "charge"              # interest or a fee: not an expense
@@ -108,7 +110,7 @@ def apply_to_preview(user, preview, file_kinds=None):
                 else:
                     row["not_income"] = "refund"
                 continue
-            cls = deposit_class(text, words)
+            cls = deposit_class(text, words, all_deposits)
             if cls != "income":
                 row["not_income"] = cls or "other"     # "refund" or "other"
     if not rules:
@@ -128,6 +130,11 @@ def apply_to_preview(user, preview, file_kinds=None):
             row["is_transfer"] = False
             row["transfer_match"] = None
             row.pop("not_income", None)            # the user said it's real income/spending
+        elif rule.treat_as == "friend" and Decimal(str(row.get("signed_amount") or 0)) > 0:
+            # Money from a friend: not income (starts unticked; tick it to keep it).
+            row["is_transfer"] = False
+            row["transfer_match"] = None
+            row["not_income"] = "friend"
         elif rule.treat_as == "shared" and Decimal(str(row.get("signed_amount") or 0)) > 0:
             # Someone's share of the bills: not income, so not imported as income.
             row["is_transfer"] = True
@@ -149,7 +156,7 @@ def apply_rule(user, rule):
     'Own money' removes expenses/income that were saved from matching
     statement rows (they weren't really spending or income)."""
     text = Q(description__icontains=rule.match) | Q(title__icontains=rule.match)
-    rows = StatementTransaction.objects.filter(user=user).filter(text).select_related("expense", "income")
+    rows = StatementTransaction.objects.filter(user=user).filter(text).select_related("expense", "income", "account")
     counts = {"statement_rows": 0, "entries_updated": 0, "entries_removed": 0}
     with transaction.atomic(), activity_context(source="assistant", quiet={"expense", "income"}):
         for tx in rows:
@@ -164,8 +171,18 @@ def apply_rule(user, rule):
                         entry.delete()
                         counts["entries_removed"] += 1
                 changes.update(kind="transfer", expense=None, income=None)
-            elif rule.treat_as in ("spending", "shared", "bill") and tx.kind == "transfer":
+            elif rule.treat_as in ("spending", "shared", "bill", "friend") and tx.kind == "transfer":
                 changes["kind"] = "skipped"
+            if rule.treat_as == "friend" and tx.amount > 0 and tx.account.kind != "credit_card":
+                # Money from a friend isn't income: drop the income entry saved from it.
+                if tx.income is not None:
+                    tx.income.delete()
+                    counts["entries_removed"] += 1
+                    changes["income"] = None
+                if tx.kind == "income":
+                    changes["kind"] = "skipped"
+                if not rule.category and tx.category != "From friends":
+                    changes["category"] = "From friends"
             if rule.treat_as == "shared" and tx.amount > 0:
                 # Their share of the bills isn't income: drop income entries saved from it.
                 if tx.income is not None:

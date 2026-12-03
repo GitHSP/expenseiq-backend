@@ -20,6 +20,7 @@ urlpatterns = [
     path('statements/transactions/<int:pk>/', account_views.TransactionDetailView.as_view(), name='account-transaction'),
     path('statements/rules/',             account_views.RuleListView.as_view(),            name='rule-list'),
     path('statements/rules/<int:pk>/',    account_views.RuleDetailView.as_view(),          name='rule-detail'),
+    path('statements/breakdown/',         account_views.StatementBreakdownView.as_view(),  name='statement-breakdown'),
     path('statements/summary/',           account_views.MonthlySummaryView.as_view(),      name='monthly-summary'),
     path('statements/recurring/',         account_views.RecurringChargesView.as_view(),    name='recurring-charges'),
     path('statements/<int:pk>/',          account_views.StatementDetailView.as_view(),     name='statement-detail'),

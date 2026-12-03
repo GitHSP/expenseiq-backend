@@ -216,7 +216,9 @@ class MonthlySummaryView(APIView):
         from .income_policy import is_charge
         from .models import MerchantRule
         from .rules import bill_share, is_shared, shared_matchers, shared_name, shares_set
+        from .statements_only import is_on
         words = income_words(request.user)
+        saved_only = is_on(request.user)
         bill_rules = list(MerchantRule.objects.filter(user=request.user, treat_as="bill"))
         at_share = shares_set(request.user)
         shared = shared_matchers(request.user)
@@ -256,7 +258,7 @@ class MonthlySummaryView(APIView):
             elif kind == "transfer":
                 continue
             elif amount > 0 and acct_kind != "credit_card":
-                if counts_as_income(kind, f"{title} {desc}", words):
+                if counts_as_income(kind, f"{title} {desc}", words, saved_only):
                     m["income"] += amount
                 elif deposit_class(f"{title} {desc}", words) == "refund":
                     m["expenses"] -= amount      # a refund or reversal lowers spending
@@ -279,6 +281,17 @@ class MonthlySummaryView(APIView):
                          "total_net": _money(total_in - total_out),
                          "shared_transfers": sorted((t for ts in transfers.values() for t in ts),
                                                     key=lambda t: t["date"], reverse=True)})
+
+
+class StatementBreakdownView(APIView):
+    """GET /api/statements/breakdown/?month=YYYY-MM — one month from the
+    statements: spending by category, sent abroad, interest and fees, card
+    payments, own transfers and money in."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .statement_breakdown import breakdown
+        return Response(breakdown(request.user, request.query_params.get("month")))
 
 
 class AccountDetailView(APIView):

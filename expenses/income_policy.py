@@ -46,8 +46,10 @@ def words_from(income_rows, rule_matches):
     return sorted({w.strip().lower() for w in words if len(w.strip()) >= 3})
 
 
-def deposit_class(text, words=()):
-    """'income' (pay, benefits, ATM), 'refund', or None (not income on its own)."""
+def deposit_class(text, words=(), all_deposits=False):
+    """'income' (pay, benefits, ATM), 'refund', or None (not income on its own).
+    With all_deposits (statements only), every other deposit is income too:
+    own transfers, roommates and friends are sorted out by the user's rules."""
     text = str(text or "")
     low = text.lower()
     if (any(re.search(rf"\b{re.escape(w)}\b", low) for w in words) or ATM_RE.search(text)
@@ -55,13 +57,27 @@ def deposit_class(text, words=()):
         return "income"
     if REFUND_RE.search(text):
         return "refund"
-    return None
+    return "income" if all_deposits else None
 
 
-def counts_as_income(kind, text, words=()):
+def income_category(text, words=()):
+    """Salary for pay from an employer, Other for the rest."""
+    text = str(text or "")
+    low = text.lower()
+    if (PAY_RE.search(text) or EMPLOYER_RE.search(text)
+            or any(re.search(rf"\b{re.escape(w)}\b", low) for w in words)):
+        return "Salary"
+    return "Other"
+
+
+def counts_as_income(kind, text, words=(), saved_only=False):
     """A deposit on a bank account counts as income when it was saved as
     income, or is pay / a benefit / an ATM deposit whatever happened to it
-    on import (already recorded by hand, or not saved)."""
+    on import (already recorded by hand, or not saved). With statements only
+    (saved_only), deposits are saved as income on import, so what's left out
+    (refunds, friends, ones the user unticked) stays out."""
+    if saved_only:
+        return kind == "income"
     return kind == "income" or (kind in ("duplicate", "skipped") and deposit_class(text, words) == "income")
 
 
