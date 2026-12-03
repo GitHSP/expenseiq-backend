@@ -60,8 +60,9 @@ class MonthlyChecklistTests(TestCase):
     def test_surplus_goes_to_extra_payment(self):
         plan, _ = get_or_create_month_plan(self.user, 2026, 9)
         extra = plan.checklist_items.get(category="debt_extra")
-        # Surplus is 2000 - 650 - 50 - 30 = 1270, capped at the card's 1000 balance.
-        self.assertEqual(extra.amount, Decimal("1000.00"))
+        # Surplus is 2000 - 650 - 50 - 30 = 1270, capped at what's left of the card's
+        # 1000 balance after its 50 minimum.
+        self.assertEqual(extra.amount, Decimal("950.00"))
         self.assertEqual(extra.linked_debt, self.card)
 
     def test_new_month_rolls_over_once(self):

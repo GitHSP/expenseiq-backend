@@ -7,6 +7,7 @@ urlpatterns = [
     path('income/',            views.IncomeListCreateView.as_view(),   name='income-list'),
     path('categories/',        views.CategoryView.as_view(),           name='categories'),
     path('income/<int:pk>/',   views.IncomeDetailView.as_view(),       name='income-detail'),
+    path('expenses/statements-only/', views.StatementsOnlyView.as_view(), name='expenses-statements-only'),
     path('expenses/bulk-delete/', views.BulkDeleteView.as_view(kind="expense"), name='expense-bulk-delete'),
     path('income/bulk-delete/',   views.BulkDeleteView.as_view(kind="income"),  name='income-bulk-delete'),
     path('statements/preview/', views.StatementPreviewView.as_view(),  name='statement-preview'),

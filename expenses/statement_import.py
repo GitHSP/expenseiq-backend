@@ -419,7 +419,12 @@ def build_preview(user, files):
     window = (min(dates) - timedelta(days=TRANSFER_WINDOW_DAYS), max(dates) + timedelta(days=TRANSFER_WINDOW_DAYS))
     existing = {"expense": [], "income": []}
     for kind, model in (("expense", Expense), ("income", Income)):
-        qs = model.objects.filter(user=user, date__range=window).values_list("amount", "date", "title", "notes")
+        qs = model.objects.filter(user=user, date__range=window)
+        if model is Expense:
+            # A temporary expense gets replaced by the statement row, so it
+            # doesn't make the row "Already recorded".
+            qs = qs.filter(pending=False)
+        qs = qs.values_list("amount", "date", "title", "notes")
         existing[kind] = [
             {"amount": abs(a), "date": d, "title": t, "imported": (n or "").startswith("Imported from")}
             for a, d, t, n in qs

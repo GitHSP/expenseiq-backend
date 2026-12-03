@@ -152,6 +152,20 @@ def monthly_review(user, month=None, **kwargs):
 # Alerts
 # ─────────────────────────────────────────────
 
+def _ticked_since(account, statement_end):
+    """Payments to this card ticked in the Planner after its statement: paid
+    already, even if the bank statement showing it isn't uploaded yet."""
+    from financial_planner.models import ChecklistItem
+    if not account.debt_id or not statement_end:
+        return D0
+    end = date.fromisoformat(str(statement_end)[:10])
+    total = D0
+    for item in ChecklistItem.objects.filter(linked_debt_id=account.debt_id, is_completed=True,
+                                             completed_at__date__gt=end):
+        total += item.paid_amount if item.paid_amount is not None else (item.amount or D0)
+    return total
+
+
 def get_alerts(user, as_of_month=None, **kwargs):
     from expenses.account_views import _card
     from expenses.accounts import find_recurring
@@ -221,7 +235,8 @@ def get_alerts(user, as_of_month=None, **kwargs):
                                "detail": f"about ${card['estimated_balance']} of ${card['credit_limit']} ({used:.0f}%)"})
         if card["payment_due"] and card["minimum_payment"]:
             due = date.fromisoformat(card["payment_due"])
-            if date.today() <= due <= date.today() + timedelta(days=10) and Decimal(card["paid_since"]) < Decimal(card["minimum_payment"]):
+            paid = Decimal(card["paid_since"]) + _ticked_since(a, card["statement_end"])
+            if date.today() <= due <= date.today() + timedelta(days=10) and paid < Decimal(card["minimum_payment"]):
                 alerts.append({"type": "payment_due", "severity": "warning",
                                "title": f"{a.name}: ${card['minimum_payment']} due {due:%b} {due.day}",
                                "detail": f"No payment of at least the minimum found since the {card['statement_end']} statement."})

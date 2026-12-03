@@ -114,11 +114,13 @@ def _category(user, title):
 def _add_expense(user, title, amount, day, today):
     from activity.context import activity_context
     from expenses.models import Expense
+    from expenses.statements_only import is_on
     if not title or amount <= 0:
         return None
     cat = _category(user, title)
     with activity_context(source="assistant"):
-        Expense.objects.create(user=user, title=title[:255], amount=amount, category=cat, date=day, notes=CHAT_NOTE)
+        Expense.objects.create(user=user, title=title[:255], amount=amount, category=cat, date=day, notes=CHAT_NOTE,
+                               pending=is_on(user))
     when = "today" if day == today else f"on {day:%b} {day.day}"
     msg = f"Added {title}: {money(amount)} ({cat}) {when}."
     return {"reply": msg + ' Wrong? Say "undo", or change it on the Expenses page.', "intent": "log_expense",

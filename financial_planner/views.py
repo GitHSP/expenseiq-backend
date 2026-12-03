@@ -2,6 +2,7 @@ from rest_framework             import generics, status
 from rest_framework.response    import Response
 from rest_framework.views       import APIView
 from rest_framework.permissions import IsAuthenticated
+from django.db                  import transaction
 from django.shortcuts           import get_object_or_404
 from django.utils               import timezone
 from decimal                    import Decimal
@@ -584,7 +585,10 @@ class NetWorthView(APIView):
 
 class UsagePlanView(APIView):
     """GET: the cards against this month's usage target, and the plan.
-    PUT {"targets": {"2026-12": 90, ...}}: set or change months (0 removes one)."""
+    PUT {"targets": {"2026-12": 90, ...}}: set or change months (0 removes one).
+    PUT {"step_down": {"start": 90, "step": 5, "months": 6}}: 90, 85, 80...
+    PUT {"strategy": "avalanche" | "usage"}: how the Planner pays the cards.
+    The month's checklist follows straight away."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -593,12 +597,26 @@ class UsagePlanView(APIView):
         return Response(card_status(request.user, local_now(request.user).date()))
 
     def put(self, request):
-        from .usage_plan import set_targets
-        targets = request.data.get("targets")
-        if not isinstance(targets, dict):
+        from .day_views import local_now
+        from .services import sync_current_month
+        from .usage_plan import set_strategy, set_targets, step_down
+        targets, steps, strategy = (request.data.get(k) for k in ("targets", "step_down", "strategy"))
+        if targets is None and steps is None and strategy is None:
+            return Response({"error": "Send targets, step_down or strategy."}, status=status.HTTP_400_BAD_REQUEST)
+        if targets is not None and not isinstance(targets, dict):
             return Response({"error": "targets must be {month: percent}."}, status=status.HTTP_400_BAD_REQUEST)
+        if steps is not None and not isinstance(steps, dict):
+            return Response({"error": "step_down must be {start, step, months}."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            set_targets(request.user, targets)
+            with transaction.atomic():
+                if targets is not None:
+                    set_targets(request.user, targets)
+                if steps is not None:
+                    step_down(request.user, steps.get("start"), steps.get("step"), steps.get("months", 6),
+                              today=local_now(request.user).date())
+                if strategy is not None:
+                    set_strategy(request.user, strategy)
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        sync_current_month(request.user)
         return self.get(request)

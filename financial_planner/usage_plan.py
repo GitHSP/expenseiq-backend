@@ -21,6 +21,68 @@ class UsageTarget(models.Model):
         ordering = ["month"]
 
 
+class CardStrategy(models.Model):
+    """How the Planner pays the cards beyond their minimums: avalanche (all
+    the surplus to the highest-rate card) or the usage targets (enough on
+    each card to get under this month's target)."""
+    MODES = [("avalanche", "Avalanche"), ("usage", "Usage target")]
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="card_strategy")
+    mode = models.CharField(max_length=10, choices=MODES, default="avalanche")
+
+
+def get_strategy(user):
+    return CardStrategy.objects.filter(user=user).values_list("mode", flat=True).first() or "avalanche"
+
+
+def set_strategy(user, mode):
+    if mode not in dict(CardStrategy.MODES):
+        raise ValueError("Pay cards by 'avalanche' or 'usage'.")
+    CardStrategy.objects.update_or_create(user=user, defaults={"mode": mode})
+
+
+STEP_FLOOR = 30          # below 30% usage is where card usage stops hurting
+
+
+def step_down(user, start, step, months=6, today=None):
+    """Targets that come down `step`% a month from `start`% this month
+    (90, 85, 80...), never below 30%. Saves and returns them."""
+    from django.utils import timezone
+    try:
+        start, step, months = int(round(float(start))), int(round(float(step))), int(months)
+    except (TypeError, ValueError):
+        raise ValueError("Give a starting % and how much lower each month.")
+    if not 1 <= start <= 100 or not 1 <= step <= 50 or not 1 <= months <= 24:
+        raise ValueError("Start between 1 and 100%, lower by 1 to 50% a month, for up to 24 months.")
+    first = month_start(today or timezone.localdate())
+    targets = {_add_months(first, i).strftime("%Y-%m"): max(start - step * i, min(start, STEP_FLOOR))
+               for i in range(months)}
+    return set_targets(user, targets)
+
+
+def usage_extras(user, year, month, planned):
+    """In usage mode: what to pay each card on top of what's already planned
+    for it (`planned`: {debt_id: amount}) to be under that month's target.
+    {debt_id: (extra, target)}, or None when there's no target that month."""
+    from django.utils import timezone
+    from .models import Debt
+    first = date(year, month, 1)
+    t = UsageTarget.objects.filter(user=user, month=first).first()
+    if not t:
+        return None
+    cards = list(Debt.objects.filter(user=user, debt_type="credit_card", is_active=True, current_balance__gt=0))
+    limit = sum((c.credit_limit for c in cards if c.credit_limit), Decimal("0"))
+    if not limit:
+        return None
+    balance = sum((c.current_balance for c in cards if c.credit_limit), Decimal("0"))
+    need = max(balance - limit * t.target / 100, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP)
+    out = {}
+    for row in split_payments(cards, need, timezone.localdate()):
+        extra = (Decimal(row["pay"]) - planned.get(row["debt_id"], Decimal("0"))).quantize(Decimal("1"), rounding=ROUND_UP)
+        if extra > 0:
+            out[row["debt_id"]] = (extra, t.target)
+    return out
+
+
 def month_start(d):
     return date(d.year, d.month, 1)
 
@@ -66,7 +128,8 @@ def card_status(user, today):
     out = {"cards": rows, "total_balance": str(balance), "total_limit": str(limit) if limit else None,
            "usage_percent": usage,
            "plan": [{"month": t.month.strftime("%Y-%m"), "target": t.target} for t in plan],
-           "this_month_target": current.target if current else None}
+           "this_month_target": current.target if current else None,
+           "strategy": get_strategy(user)}
     if current and limit:
         allowed = (limit * current.target / 100).quantize(Decimal("0.01"))
         need = max(balance - allowed, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP)
@@ -164,7 +227,7 @@ def split_payments(cards, need, today=None):
         pay[c.id] += extra
         left -= extra
     cards = sorted(cards, key=lambda c: -pay[c.id])            # the biggest payment first
-    return [{"name": c.name, "pay": str(pay[c.id].quantize(Decimal("1"), rounding=ROUND_UP)),
+    return [{"debt_id": c.id, "name": c.name, "pay": str(pay[c.id].quantize(Decimal("1"), rounding=ROUND_UP)),
              "minimum": str(c.minimum_payment), "extra": str(max(pay[c.id] - min(c.minimum_payment, c.current_balance), 0).quantize(Decimal("1"), rounding=ROUND_UP)),
              "due_day": c.due_day,
              # Why it's more than the minimum: it's gone up since the statement.

@@ -171,7 +171,11 @@ def _desired_items(user, year=None, month=None):
         common = dict(amount=rec.amount, original_amount=rec.original_amount,
                       original_currency=rec.original_currency, category=rec.category,
                       is_auto_debit=rec.is_auto_debit, recurring_item=rec)
+        due_day = rec.due_day
         if rec.debt_id and rec.category != "income":
+            # A card's due day comes from its statements; it wins over the
+            # day typed on the recurring item, so the list and alerts agree.
+            due_day = rec.debt.due_day or rec.due_day
             debt = rec.debt
             if not debt.is_active or debt.current_balance <= 0:
                 continue                                   # paid off: nothing more to pay
@@ -187,7 +191,7 @@ def _desired_items(user, year=None, month=None):
                     label=f"{rec.label} ({d:%b} {d.day})", due_day=d.day, **common)))
             continue
         label = f"{rec.label} (estimate)" if rec.frequency == "varies" else rec.label
-        desired.append((("recurring", rec.id), dict(label=label, due_day=rec.due_day, **common)))
+        desired.append((("recurring", rec.id), dict(label=label, due_day=due_day, **common)))
 
     debts = list(
         Debt.objects
@@ -215,13 +219,49 @@ def _desired_items(user, year=None, month=None):
     surplus = max(income - outgoing, Decimal("0.00"))
 
     top_debt = debts[0] if debts else None
+
+    # Paying by the usage targets: each card gets what it needs on top of its
+    # planned payment to be under this month's target (no target that month:
+    # back to avalanche).
+    from .usage_plan import get_strategy, usage_extras
+    extras = None
+    if year and month and get_strategy(user) == "usage":
+        planned = {}
+        for _, f in desired:
+            if f.get("linked_debt") is not None and f["category"] == "debt_min":
+                planned[f["linked_debt"].id] = planned.get(f["linked_debt"].id, Decimal("0")) + f["amount"]
+        extras = usage_extras(user, year, month, planned)
+    if extras is not None:
+        # One payment per card for the whole planned amount.
+        for debt in debts:
+            if debt.id not in extras:
+                continue
+            extra, target = extras[debt.id]
+            row = next((f for _, f in desired
+                        if f["category"] == "debt_min" and f.get("linked_debt") is not None and f["linked_debt"].id == debt.id), None)
+            if row is None:
+                desired.append((("debt_extra", debt.id), dict(
+                    label=f"{debt.name} payment (plan: cards under {target}%)",
+                    amount=min(extra, debt.current_balance), due_day=debt.due_day, category="debt_extra",
+                    is_auto_debit=False, linked_debt=debt,
+                )))
+                continue
+            row["amount"] = min(row["amount"] + extra, debt.current_balance)
+            row["label"] = f"{debt.name} payment (plan: cards under {target}%)"
+            row["original_amount"], row["original_currency"] = None, ""
+        return desired, top_debt
+
     # A 0% debt only gets the extra when the user put it first themselves
     # (e.g. money borrowed from a friend); highest-interest-first skips it.
     own_order = any(d.priority is not None for d in debts)
     if top_debt and (top_debt.annual_interest_rate > 0 or own_order):
         desired.append((("debt_extra", top_debt.id), dict(
             label=f"{top_debt.name} — EXTRA avalanche payment (all surplus)",
-            amount=min(surplus, top_debt.current_balance),
+            # Never more than what's left after its planned payment.
+            amount=max(min(surplus, top_debt.current_balance - sum(
+                (f["amount"] for _, f in desired
+                 if f["category"] == "debt_min" and f.get("linked_debt") is not None and f["linked_debt"].id == top_debt.id),
+                Decimal("0.00"))), Decimal("0.00")),
             due_day=top_debt.due_day, category="debt_extra",
             is_auto_debit=False, linked_debt=top_debt,
         )))
@@ -235,10 +275,11 @@ def preview_next_month(user, today=None):
     today = today or timezone.localdate()
     year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
     desired, top_debt = _desired_items(user, year, month)
-    income, payments, extra = [], [], Decimal("0.00")
+    income, payments, extra, extra_to = [], [], Decimal("0.00"), []
     for (kind, *_), f in desired:
         if kind == "debt_extra":
-            extra = f["amount"]
+            extra += f["amount"]
+            extra_to.append(f["linked_debt"].name)
             continue
         row = {"label": f["label"], "amount": f["amount"], "due_day": f["due_day"],
                "category": f["category"], "is_auto_debit": f["is_auto_debit"],
@@ -253,7 +294,7 @@ def preview_next_month(user, today=None):
         "income": income, "payments": payments,
         "income_total": income_total, "payments_total": payments_total,
         "left_over": income_total - payments_total,
-        "extra_to": top_debt.name if top_debt and extra > 0 else "",
+        "extra_to": ", ".join(extra_to) if extra > 0 else "",
     }
 
 
@@ -267,7 +308,7 @@ def _update_plan_totals(plan, desired):
         elif kind == "debt_min" or f["category"] == "debt_min":
             totals["debt"] += f["amount"]
         elif kind == "debt_extra":
-            extra = f["amount"]
+            extra += f["amount"]
         elif kind == "savings":
             totals["savings"] += f["amount"]
         else:

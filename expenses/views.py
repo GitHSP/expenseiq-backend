@@ -33,7 +33,32 @@ class ExpenseListCreateView(generics.ListCreateAPIView):
         return Expense.objects.filter(user=self.request.user)
 
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        # Following the statements: temporary unless it's marked as not on one.
+        from .statements_only import is_on
+        extra = {} if "pending" in self.request.data else {"pending": is_on(self.request.user)}
+        serializer.save(user=self.request.user, **extra)
+
+
+class StatementsOnlyView(APIView):
+    """GET /api/expenses/statements-only/  what switching would do (or did).
+    POST {"on": true}  remove typed-in expenses and follow the statements;
+    POST {"on": false} stop (temporary expenses are kept for good)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .statements_only import preview
+        return Response(preview(request.user))
+
+    def post(self, request):
+        from .statements_only import preview, switch_off, switch_on
+        on = request.data.get("on")
+        if on is True:
+            result = switch_on(request.user)
+        elif on is False:
+            result = switch_off(request.user)
+        else:
+            return Response({"error": "Send on: true or false."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({**preview(request.user), **result})
 
 
 class ExpenseDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -246,6 +271,8 @@ class StatementImportView(APIView):
         with transaction.atomic(), activity_context(source="import", quiet={"expense", "income"}):
             saved = [s.save(user=request.user) for s in serializers_to_save]
             statements_saved = self._save_statements(request.user, plans, saved)
+            from .statements_only import replace_pending
+            replaced = replace_pending(request.user, saved)
             # Same side effects as ticking in the Planner: debt payments
             # reduce the debt's balance, savings go to the emergency fund.
             ticked = 0
@@ -288,6 +315,7 @@ class StatementImportView(APIView):
             "statements_saved":  statements_saved,
             "statements_updated": getattr(self, "resync_stats", {}).get("statements", 0),
             "debts_updated":     debts_updated,
+            "replaced_temporary": replaced,
             "resync": getattr(self, "resync_stats", None),
         }, status=status.HTTP_201_CREATED)
 

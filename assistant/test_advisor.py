@@ -128,6 +128,28 @@ class AlertTests(Base):
         self.assertEqual(len(alerts), 1)
         self.assertIn("Realstar", alerts[0]["detail"])
 
+    def test_payment_ticked_in_planner_clears_the_due_alert(self):
+        from financial_planner.models import RecurringItem
+        from financial_planner.services import get_or_create_current_plan, toggle_checklist_item
+        today = date.today()
+        debt = Debt.objects.create(user=self.user, name="CIBC Visa", current_balance=900, annual_interest_rate="20",
+                                   minimum_payment=30, debt_type="credit_card", due_day=(today + timedelta(days=4)).day)
+        self.visa.debt = debt
+        self.visa.save()
+        st = self.statement(self.visa, today - timedelta(days=40), today - timedelta(days=10), new_balance=Decimal("900.00"),
+                            minimum_payment=Decimal("30.00"), payment_due=today + timedelta(days=4))
+        self.tx(st, today - timedelta(days=20), "Loblaws", "-40")
+        due = lambda: [a for a in get_alerts(self.user)["alerts"] if a["type"] == "payment_due"]
+        self.assertEqual(len(due()), 1)
+        # A recurring payment for the card typed with another day follows the card's due day.
+        RecurringItem.objects.create(user=self.user, label="Visa minimum", amount=30, due_day=28, debt=debt,
+                                     category="debt_min")
+        plan, _ = get_or_create_current_plan(self.user)
+        item = plan.checklist_items.get(linked_debt=debt, category="debt_min")
+        self.assertEqual(item.due_day, debt.due_day)
+        toggle_checklist_item(item)
+        self.assertEqual(due(), [])
+
     def test_alerts_endpoint_is_private(self):
         self.assertEqual(APIClient().get("/api/assistant/alerts/").status_code, 401)
         c = APIClient()

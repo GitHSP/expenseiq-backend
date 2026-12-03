@@ -230,11 +230,22 @@ def add_expense(user, title, amount, category=None, date=None, notes="", **kwarg
     except ValueError as e:
         return {"ok": False, "message": str(e)}
 
+    from expenses.statements_only import is_on
     cat = category if category in EXPENSE_CATEGORIES else "Other"
+    # Following the statements: temporary until the statement arrives,
+    # unless it's never on one (cash, abroad).
+    pending = is_on(user) and not kwargs.get("not_on_statement")
     exp = Expense.objects.create(
         user=user, title=title, amount=amt, category=cat,
-        date=_parse_date(date), notes=notes or "",
+        date=_parse_date(date), notes=notes or "", pending=pending,
     )
+    if pending:
+        return {
+            "ok": True,
+            "message": f"Added expense '{exp.title}' — ${exp.amount} ({exp.category}) on {exp.date}, "
+                       "temporary until the statement with it is uploaded.",
+            "expense": ExpenseSerializer(exp).data,
+        }
     return {
         "ok": True,
         "message": f"Added expense '{exp.title}' — ${exp.amount} ({exp.category}) on {exp.date}.",
@@ -1229,18 +1240,37 @@ def get_card_status(user, **kwargs):
     return {"ok": True, **card_status(user, local_now(user).date())}
 
 
-def set_card_usage_plan(user, targets, **kwargs):
-    """Monthly card usage targets, e.g. {"2026-12": 90, "2027-01": 85}."""
-    from financial_planner.usage_plan import set_targets
-    if not isinstance(targets, dict) or not targets:
-        return {"ok": False, "message": "Give the months and targets, e.g. {\"2026-12\": 90}."}
+def set_card_usage_plan(user, targets=None, step_down=None, strategy=None, **kwargs):
+    """Monthly card usage targets ({"2026-12": 90, ...} or a step down like
+    90% then 5% less a month), and/or how the Planner pays the cards."""
+    from django.db import transaction
+    from financial_planner.day_views import local_now
+    from financial_planner.services import sync_current_month
+    from financial_planner.usage_plan import set_strategy, set_targets, step_down as make_steps
+    if not targets and not step_down and not strategy:
+        return {"ok": False, "message": "Give the months and targets (e.g. {\"2026-12\": 90}), a step down, or a strategy."}
+    saved, parts = {}, []
     try:
-        saved = set_targets(user, targets)
+        with transaction.atomic():
+            if targets:
+                if not isinstance(targets, dict):
+                    return {"ok": False, "message": "targets must be {month: percent}."}
+                saved.update(set_targets(user, targets))
+            if step_down:
+                s = step_down if isinstance(step_down, dict) else {}
+                saved.update(make_steps(user, s.get("start"), s.get("step"), s.get("months", 6),
+                                        today=local_now(user).date()))
+            if strategy:
+                set_strategy(user, strategy)
+                parts.append("cards paid by " + ("the usage targets" if strategy == "usage" else "avalanche (highest rate first)"))
     except ValueError as e:
         return {"ok": False, "message": str(e)}
+    sync_current_month(user)
+    if saved:
+        parts.insert(0, "targets " + ", ".join(f"{m} {t}%" for m, t in saved.items()))
     status = get_card_status(user)
-    return {"ok": True, "message": "Card usage plan saved: " + ", ".join(f"{m} {t}%" for m, t in saved.items()),
-            "usage_percent": status["usage_percent"], "plan": status["plan"],
+    return {"ok": True, "message": "Card plan saved: " + "; ".join(parts) + ".",
+            "strategy": status.get("strategy"), "usage_percent": status["usage_percent"], "plan": status["plan"],
             "to_pay_off_this_month": status.get("to_pay_off_this_month")}
 
 
@@ -1490,11 +1520,18 @@ TOOL_SCHEMAS = [
     {
         "name": "set_card_usage_plan",
         "description": ("Save monthly targets for total card usage, e.g. 'December 90%, January 85%, February 80%' -> "
-                        "{\"2026-12\": 90, \"2027-01\": 85, \"2027-02\": 80}. A target of 0 removes that month."),
+                        "{\"2026-12\": 90, \"2027-01\": 85, \"2027-02\": 80}. A target of 0 removes that month. "
+                        "'5% less every month from 90%' -> step_down {start: 90, step: 5}. "
+                        "strategy: how the Planner pays the cards beyond the minimums: 'avalanche' (all the surplus to the "
+                        "highest-rate card) or 'usage' (enough on each card to be under that month's target)."),
         "input_schema": {"type": "object", "properties": {
             "targets": {"type": "object", "description": "Month (YYYY-MM) -> target percent",
-                        "additionalProperties": {"type": "number"}}},
-            "required": ["targets"]},
+                        "additionalProperties": {"type": "number"}},
+            "step_down": {"type": "object", "properties": {
+                "start": {"type": "number", "description": "This month's target %"},
+                "step": {"type": "number", "description": "How much lower each month, in %"},
+                "months": {"type": "integer", "description": "How many months (default 6)"}}},
+            "strategy": {"type": "string", "enum": ["avalanche", "usage"]}}},
     },
     {
         "name": "get_bank_balance",
@@ -1847,6 +1884,12 @@ TOOL_SCHEMAS = [
                 },
                 "date": {"type": "string", "description": "ISO date (YYYY-MM-DD). Defaults to today."},
                 "notes": {"type": "string", "description": "Optional extra detail."},
+                "not_on_statement": {
+                    "type": "boolean",
+                    "description": ("True when this will never be on an uploaded statement: paid in cash, "
+                                    "spent abroad or from an account the user doesn't upload. Otherwise, "
+                                    "if the user follows statements only, it's temporary until the statement arrives."),
+                },
             },
             "required": ["title", "amount"],
         },

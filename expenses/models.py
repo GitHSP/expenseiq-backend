@@ -44,6 +44,9 @@ class Expense(models.Model):
     # the app displays that currency. `amount` is always the CAD value.
     original_amount   = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     original_currency = models.CharField(max_length=3, blank=True, default='')
+    # Typed in while the user follows statements only: it counts until the
+    # statement with the same charge is uploaded, which replaces it.
+    pending    = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -51,6 +54,14 @@ class Expense(models.Model):
 
     def __str__(self):
         return f"{self.user.email} — {self.title} (${self.amount})"
+
+
+class StatementsOnly(models.Model):
+    """The user follows their statements: expenses come from uploaded
+    statements, and what they type in is temporary until the statement
+    arrives (unless they mark it as not on a statement, like cash)."""
+    user  = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='statements_only')
+    since = models.DateTimeField(auto_now_add=True)
 
 
 class Income(models.Model):

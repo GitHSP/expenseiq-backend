@@ -5,7 +5,8 @@ from .models        import Expense, Income
 class ExpenseSerializer(serializers.ModelSerializer):
     class Meta:
         model  = Expense
-        fields = ['id', 'title', 'amount', 'original_amount', 'original_currency', 'category', 'date', 'tags', 'notes', 'created_at']
+        fields = ['id', 'title', 'amount', 'original_amount', 'original_currency', 'category', 'date', 'tags', 'notes',
+                  'pending', 'created_at']
         read_only_fields = ['id', 'created_at']
 
     def validate_category(self, value):
