@@ -24,7 +24,8 @@ class PayDateTests(TestCase):
     def test_before_the_next_paycheque(self):
         RecurringItem.objects.create(user=self.user, label="Pay", amount=2000, category="income",
                                      frequency="biweekly", anchor_date=date(2026, 12, 18))
-        Debt.objects.create(user=self.user, name="Visa", debt_type="credit_card", current_balance=900, credit_limit=1000,
+        # Too much to clear in December, so January has a Visa payment too.
+        Debt.objects.create(user=self.user, name="Visa", debt_type="credit_card", current_balance=9000, credit_limit=10000,
                             annual_interest_rate="19.99", minimum_payment=40, due_day=6)
         RecurringItem.objects.create(user=self.user, label="Rent", amount=1200, category="fixed_expense", due_day=1)
         RecurringItem.objects.create(user=self.user, label="Phone", amount=50, category="fixed_expense", due_day=20)

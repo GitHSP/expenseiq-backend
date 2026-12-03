@@ -92,3 +92,40 @@ class StrategyFillsTargetsTests(TestCase):
         from .usage_plan import set_strategy
         set_strategy(self.user, "avalanche", today=date(2026, 12, 3))
         self.assertFalse(UsageTarget.objects.filter(user=self.user).exists())
+
+
+class NextMonthFromProjectedBalancesTests(TestCase):
+    """Next month's preview starts from the balances after this month's payments."""
+
+    def setUp(self):
+        from .usage_plan import set_targets
+        self.user = get_user_model().objects.create_user(email="nm@example.test", username="nm", password="x-Test-12345")
+        self.store = Debt.objects.create(user=self.user, name="Store Card", debt_type="credit_card", current_balance=900,
+                                         credit_limit=1000, annual_interest_rate="24", minimum_payment=25, due_day=10)
+        self.visa = Debt.objects.create(user=self.user, name="Visa", debt_type="credit_card", current_balance=950,
+                                        credit_limit=1000, annual_interest_rate="12", minimum_payment=30, due_day=20)
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=3000, category="income", due_day=15)
+        from .usage_plan import CardStrategy
+        CardStrategy.objects.create(user=self.user, mode="usage")
+        today = timezone.localdate()
+        first = month_start(today)
+        nxt = date(first.year + (first.month == 12), first.month % 12 + 1, 1)
+        set_targets(self.user, {first.strftime("%Y-%m"): 80, nxt.strftime("%Y-%m"): 75})
+
+    def cards(self):
+        from .services import preview_next_month
+        return {r["label"].split(" payment")[0].replace(" minimum", ""): r["amount"]
+                for r in preview_next_month(self.user)["payments"]}
+
+    def test_this_months_payments_arent_asked_for_again(self):
+        plan, _ = get_or_create_current_plan(self.user)
+        # This month: 1,850 -> 1,600 (80%): 250 off, Store 220 + Visa 30.
+        # Next month starts at 680 + 2% = 693.60 and 920 + 1% = 929.20 -> 1,622.80; 75% is 1,500: 123 off.
+        cards = self.cards()
+        self.assertEqual(cards["Visa"], Decimal("30.00"))
+        self.assertEqual(cards["Store Card"], Decimal("93"))           # 123 - Visa's 30
+        # Paid without changing the balance: still counted as paid.
+        item = plan.checklist_items.get(linked_debt=self.store)
+        from .services import toggle_checklist_item
+        toggle_checklist_item(item, adjust=False)
+        self.assertEqual(self.cards()["Store Card"], Decimal("93"))

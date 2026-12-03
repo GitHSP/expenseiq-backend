@@ -38,6 +38,7 @@ def toggle_checklist_item(item, paid=None, adjust=True):
     item.is_completed = not item.is_completed
     item.completed_at = timezone.now() if item.is_completed else None
     item.paid_amount = paid if item.is_completed else None
+    item.balance_adjusted = adjust if item.is_completed else True
     item.save()
 
     debt_updated = None
@@ -152,9 +153,47 @@ def _generated_key(item):
     return None
 
 
-def _desired_items(user, year=None, month=None):
-    """Return [(key, fields)] for everything this month's checklist should contain."""
+def projected_balances(user, today=None):
+    """Each debt's balance at the start of next month: what's still to come off
+    this month (unpaid payments, and paid ones the balance doesn't show yet),
+    then a month of interest. {debt_id: balance}"""
+    from expenses.models import Statement
+    from .models import ChecklistItem, Debt
+    today = today or timezone.localdate()
+    debts = {d.id: d for d in Debt.objects.filter(user=user, is_active=True)}
+    bal = {i: d.current_balance for i, d in debts.items()}
+    items = ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=today.year,
+                                         monthly_plan__month=today.month, category__in=("debt_min", "debt_extra"),
+                                         linked_debt_id__in=list(debts))
+    for item in items:
+        amount = item.paid_amount if item.is_completed and item.paid_amount else item.amount
+        if not amount:
+            continue
+        if item.is_completed:
+            if item.balance_adjusted:
+                continue                               # already off the balance
+            last = (Statement.objects.filter(account__debt_id=item.linked_debt_id, new_balance__isnull=False)
+                    .order_by("-period_end").values_list("period_end", flat=True).first())
+            if last and item.completed_at and last >= timezone.localtime(item.completed_at).date():
+                continue                               # a statement since then has it
+        bal[item.linked_debt_id] -= amount
+    out = {}
+    for i, d in debts.items():
+        b = max(bal[i], Decimal("0.00"))
+        out[i] = (b + (b * d.monthly_interest_rate).quantize(Decimal("0.01"))) if d.annual_interest_rate > 0 else b
+    return out
+
+
+def _desired_items(user, year=None, month=None, balances=None):
+    """Return [(key, fields)] for everything this month's checklist should contain.
+    `balances` ({debt_id: balance}) plans from projected balances instead of
+    today's (next month's preview)."""
     from .models import Debt, RecurringItem
+
+    def projected(debt):
+        if balances is not None and debt.id in balances:
+            debt.current_balance = balances[debt.id]          # in memory only
+        return debt
 
     desired = []
 
@@ -179,7 +218,7 @@ def _desired_items(user, year=None, month=None):
             # A card's due day comes from its statements; it wins over the
             # day typed on the recurring item, so the list and alerts agree.
             due_day = rec.debt.due_day or rec.due_day
-            debt = rec.debt
+            debt = projected(rec.debt)
             if not debt.is_active or debt.current_balance <= 0:
                 continue                                   # paid off: nothing more to pay
             paid_by_recurring.add(debt.id)
@@ -196,11 +235,9 @@ def _desired_items(user, year=None, month=None):
         label = f"{rec.label} (estimate)" if rec.frequency == "varies" else rec.label
         desired.append((("recurring", rec.id), dict(label=label, due_day=due_day, **common)))
 
-    debts = list(
-        Debt.objects
-        .filter(user=user, is_active=True, current_balance__gt=0)
-        .order_by("avalanche_order")
-    )
+    debts = [d for d in (projected(d) for d in Debt.objects.filter(user=user, is_active=True, current_balance__gt=0)
+                                                       .order_by("avalanche_order"))
+             if d.current_balance > 0]
     for debt in debts:
         if debt.id in paid_by_recurring:
             continue                                       # its recurring payment is on the list already
@@ -222,7 +259,8 @@ def _desired_items(user, year=None, month=None):
     for debt in debts:
         if debt.debt_type != "credit_card":
             continue
-        floor = statement_floor(debt)
+        # Planning a later month from projected balances: its interest is in them already.
+        floor = statement_floor(debt, date(year, month, 1) if balances is not None and year and month else None)
         row = next((f for _, f in desired
                     if f["category"] == "debt_min" and f.get("linked_debt") is not None and f["linked_debt"].id == debt.id), None)
         if not floor or row is None:
@@ -250,7 +288,7 @@ def _desired_items(user, year=None, month=None):
         for _, f in desired:
             if f.get("linked_debt") is not None and f["category"] == "debt_min":
                 planned[f["linked_debt"].id] = planned.get(f["linked_debt"].id, Decimal("0")) + f["amount"]
-        extras = usage_extras(user, year, month, planned)
+        extras = usage_extras(user, year, month, planned, balances)
     if extras is not None:
         # One payment per card for the whole planned amount.
         for debt in debts:
@@ -294,7 +332,9 @@ def preview_next_month(user, today=None):
     debts. Read-only: no plan is created and no interest is applied."""
     today = today or timezone.localdate()
     year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
-    desired, top_debt = _desired_items(user, year, month)
+    # From the balances as they'll be next month, so this month's payments
+    # aren't asked for again.
+    desired, top_debt = _desired_items(user, year, month, projected_balances(user, today))
     income, payments, extra, extra_to = [], [], Decimal("0.00"), []
     for (kind, *_), f in desired:
         if kind == "debt_extra":

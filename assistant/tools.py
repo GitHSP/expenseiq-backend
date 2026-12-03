@@ -91,26 +91,31 @@ def get_upcoming_payments(user, **kwargs):
     if not plan:
         return {"ok": False, "message": "No monthly plan found for this month."}
 
-    upcoming_items = plan.checklist_items.filter(
-        is_completed=False,
-        due_day__gte=today.day
-    ).order_by("due_day")
-
-    items_data = [
-        {
+    from financial_planner.paydates import pay_by
+    # Every payment this month, paid or not (overdue ones too): the Planner's
+    # amount is the plan; a card's bank minimum is shown beside it.
+    items_data = []
+    for item in plan.checklist_items.select_related("linked_debt").order_by("due_day", "id"):
+        by = pay_by(item.category, plan.year, plan.month, item.due_day) if item.due_day else None
+        items_data.append({
             "label": item.label,
             "amount": str(item.amount) if item.amount is not None else None,
             "category": item.category,
             "due_day": item.due_day,
+            "pay_by": by.isoformat() if by else None,
+            "paid": item.is_completed,
+            "paid_amount": str(item.paid_amount) if item.paid_amount is not None else None,
+            "overdue": bool(not item.is_completed and by and by < today),
             "linked_debt": item.linked_debt.name if item.linked_debt else None,
-        }
-        for item in upcoming_items
-    ]
+            "bank_minimum": str(item.linked_debt.minimum_payment) if item.linked_debt else None,
+        })
 
     return {
         "ok": True,
         "month": f"{today.year}-{today.month:02d}",
         "upcoming_payments": items_data,
+        "note": "This month's Planner payments, paid and unpaid. 'amount' is what the plan says to pay; "
+                "'bank_minimum' is only the least the bank accepts.",
     }
 
 def get_financial_summary(user, **kwargs):
@@ -1905,9 +1910,9 @@ TOOL_SCHEMAS = [
     {
         "name": "get_upcoming_payments",
         "description": (
-            "Get a list of the user's upcoming payments for this month, including "
-            "checklist items that are not yet completed. Returns label, amount, category, "
-            "due day, and linked debt (if any)."
+            "This month's Planner payments, paid and unpaid (overdue ones too): label, amount (what the plan "
+            "says to pay), category, due day, pay-by date, paid, paid amount, overdue, linked debt and the "
+            "card's bank minimum. Use it to say what's paid and what's left."
         ),
         "input_schema": {"type": "object", "properties": {}},
     },

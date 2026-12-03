@@ -242,3 +242,35 @@ class PlanVsActualTests(Base):
         # Only the pay: friends' e-transfers aren't income unless the user adds them.
         self.assertEqual(s["actual_from_statements"]["2026-09"]["income"], "3050.00")
         self.assertEqual(s["planned_monthly_from_planner"]["income"], "3000.00")
+
+
+class PlannedPaymentAlertTests(TestCase):
+    def test_payment_alert_and_upcoming_show_the_plan_and_the_minimum(self):
+        from datetime import date, timedelta
+        from decimal import Decimal
+        from django.contrib.auth import get_user_model
+        from expenses.models import Account, Statement, StatementTransaction
+        from financial_planner.models import ChecklistItem, Debt, MonthlyPlan
+        from .advisor import get_alerts
+        from .tools import get_upcoming_payments
+        user = get_user_model().objects.create_user(email="pp@example.test", username="pp", password="x-Test-12345")
+        today = date.today()
+        debt = Debt.objects.create(user=user, name="Card A", debt_type="credit_card", current_balance=1000,
+                                   annual_interest_rate="20", minimum_payment=30, due_day=(today + timedelta(days=10)).day)
+        acct = Account.objects.create(user=user, name="Card A", kind="credit_card", debt=debt)
+        st = Statement.objects.create(user=user, account=acct, filename="a.pdf", period_start=today - timedelta(days=40),
+                                      period_end=today - timedelta(days=10), new_balance=Decimal("1000"),
+                                      minimum_payment=Decimal("30"), payment_due=today + timedelta(days=10))
+        StatementTransaction.objects.create(user=user, statement=st, account=acct, date=today - timedelta(days=12),
+                                            amount=Decimal("-20"), description="SHOP", title="Shop", kind="expense")
+        plan = MonthlyPlan.objects.create(user=user, year=today.year, month=today.month)
+        ChecklistItem.objects.create(monthly_plan=plan, label="Card A payment ($50 below statement)", amount=Decimal("67"),
+                                     category="debt_min", linked_debt=debt, due_day=debt.due_day)
+        ChecklistItem.objects.create(monthly_plan=plan, label="Rent", amount=Decimal("900"), category="fixed_expense",
+                                     due_day=1, is_completed=True)
+        alert = next(a for a in get_alerts(user)["alerts"] if a["type"] == "payment_due")
+        self.assertEqual((alert["planned"], alert["minimum"]), ("67.00", "30.00"))
+        self.assertIn("pay $67.00 (your plan", alert["title"])
+        rows = {r["label"]: r for r in get_upcoming_payments(user)["upcoming_payments"]}
+        self.assertTrue(rows["Rent"]["paid"])                       # paid ones are listed too
+        self.assertEqual(rows["Card A payment ($50 below statement)"]["bank_minimum"], "30.00")

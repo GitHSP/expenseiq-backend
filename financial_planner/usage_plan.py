@@ -70,7 +70,7 @@ def step_down(user, start, step, months=6, today=None):
     return set_targets(user, targets)
 
 
-def usage_extras(user, year, month, planned):
+def usage_extras(user, year, month, planned, balances=None):
     """In usage mode: what to pay each card on top of what's already planned
     for it (`planned`: {debt_id: amount}) to be under that month's target.
     {debt_id: (extra, target)}, or None when there's no target that month."""
@@ -81,13 +81,17 @@ def usage_extras(user, year, month, planned):
     if not t:
         return None
     cards = list(Debt.objects.filter(user=user, debt_type="credit_card", is_active=True, current_balance__gt=0))
+    if balances is not None:
+        for c in cards:
+            c.current_balance = balances.get(c.id, c.current_balance)      # in memory only
+        cards = [c for c in cards if c.current_balance > 0]
     limit = sum((c.credit_limit for c in cards if c.credit_limit), Decimal("0"))
     if not limit:
         return None
     balance = sum((c.current_balance for c in cards if c.credit_limit), Decimal("0"))
     need = max(balance - limit * t.target / 100, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP)
     out = {}
-    for row in split_payments(cards, need, timezone.localdate()):
+    for row in split_payments(cards, need, first if balances is not None else timezone.localdate()):
         extra = (Decimal(row["pay"]) - planned.get(row["debt_id"], Decimal("0"))).quantize(Decimal("1"), rounding=ROUND_UP)
         if extra > 0:
             out[row["debt_id"]] = (extra, t.target)

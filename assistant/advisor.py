@@ -168,6 +168,19 @@ def _ticked_since(account, statement_end):
     return total
 
 
+def _planned_payment(account, today=None):
+    """What this month's Planner says to pay this card (the plan: card usage or
+    avalanche, at least $50 below the last statement), or None."""
+    from financial_planner.models import ChecklistItem
+    if not account.debt_id:
+        return None
+    today = today or date.today()
+    items = ChecklistItem.objects.filter(linked_debt_id=account.debt_id, category__in=("debt_min", "debt_extra"),
+                                         monthly_plan__year=today.year, monthly_plan__month=today.month)
+    total = sum((i.amount or D0 for i in items), D0)
+    return total if total > 0 else None
+
+
 def get_alerts(user, as_of_month=None, **kwargs):
     from expenses.account_views import _card
     from expenses.accounts import find_recurring
@@ -242,11 +255,15 @@ def get_alerts(user, as_of_month=None, **kwargs):
             if date.today() <= due <= date.today() + timedelta(days=14) and paid < Decimal(card["minimum_payment"]):
                 from financial_planner.paydates import business_days_before
                 by = business_days_before(due)
+                planned = _planned_payment(a)
+                plan_part = (f"pay ${_money(planned)} (your plan; the bank's minimum is ${card['minimum_payment']})"
+                             if planned and planned > Decimal(card["minimum_payment"]) else f"${card['minimum_payment']} minimum")
                 alerts.append({"type": "payment_due", "severity": "danger" if by <= date.today() else "warning",
-                               "title": f"{a.name}: ${card['minimum_payment']} due {due:%b} {due.day}, pay by {by:%b} {by.day}",
+                               "title": f"{a.name}: {plan_part}, due {due:%b} {due.day}, pay by {by:%b} {by.day}",
                                "detail": f"Pay at least 5 business days early so it posts in time. No payment of at least "
                                          f"the minimum found since the {card['statement_end']} statement.",
-                               "pay_by": by.isoformat()})
+                               "pay_by": by.isoformat(), "minimum": card["minimum_payment"],
+                               "planned": _money(planned) if planned else None})
 
     # Overdraft risk: pre-authorized debits due before the next pay vs the chequing balance.
     alerts += _overdraft_risk(user, txs)
