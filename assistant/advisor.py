@@ -404,10 +404,14 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
                    "minimum": _money(c["minimum"]), "due": c["due"],
                    "pay_in_full_to_avoid_interest": _money(max(c["statement_balance"] - c["paid_since"], D0)),
                    "monthly_interest_now": _money(c["balance"] * c["apr"] / 1200),
-                   **({"above_last_statement": {"statement_balance": _money(c["floor"]["statement_balance"]),
-                                                "pay_at_least_this_month": _money(c["floor"]["floor"]),
-                                                "rule": "Planner balance is above the last statement: pay enough for the next bill, "
-                                                        "interest included, to be $50 below the last statement."}} if c.get("floor") else {})}
+                   **({"fifty_below_statement": {"statement_balance": _money(c["floor"]["statement_balance"]),
+                                                 "aim": _money(c["floor"]["aim"]),
+                                                 "next_bill_interest": _money(c["floor"]["interest"]),
+                                                 "interest_from": c["floor"]["interest_from"],
+                                                 "pay_at_least_this_month": _money(c["floor"]["floor"]),
+                                                 "rule": "The Planner balance is the card's real balance now. Pay at least this so the next "
+                                                         "bill, with its interest added, is $50 below the last statement. The interest is "
+                                                         "already counted here: don't add it again."}} if c.get("floor") else {})}
                   for c in sorted(cards, key=lambda c: -c["apr"])],
         "total_owed": _money(sum((c["balance"] for c in cards), D0)),
         "total_minimums": _money(total_min),

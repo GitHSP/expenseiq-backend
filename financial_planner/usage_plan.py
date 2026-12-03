@@ -91,7 +91,7 @@ def usage_extras(user, year, month, planned, balances=None):
     balance = sum((c.current_balance for c in cards if c.credit_limit), Decimal("0"))
     need = max(balance - limit * t.target / 100, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP)
     out = {}
-    for row in split_payments(cards, need, first if balances is not None else timezone.localdate()):
+    for row in split_payments(cards, need, timezone.localdate(), interest_in_balance=balances is not None):
         extra = (Decimal(row["pay"]) - planned.get(row["debt_id"], Decimal("0"))).quantize(Decimal("1"), rounding=ROUND_UP)
         if extra > 0:
             out[row["debt_id"]] = (extra, t.target)
@@ -202,37 +202,48 @@ def month_by_month(cards, plan, today):
 BELOW_STATEMENT = Decimal("50")
 
 
-def statement_floor(debt, today=None):
+def last_interest(statement):
+    """The interest the card's statement actually charged, or None."""
+    from expenses.income_policy import is_charge
+    total = Decimal("0")
+    for t in statement.transactions.filter(amount__lt=0):
+        text = f"{t.title} {t.description}".lower()
+        if "interest" in text and "reversal" not in text and is_charge(text):
+            total -= t.amount
+    return total if total > 0 else None
+
+
+def statement_floor(debt, today=None, interest_in_balance=False):
     """Every card has to come down to at least $50 below its last statement on
     the next bill, interest included. What to pay for that, or None (no
     statement, or already that low).
-    The Planner adds a month's interest when each month starts. If the last
-    statement is from an earlier month, the next bill's interest is already in
-    the Planner balance; if a statement already came this month, the next
-    bill's interest isn't added yet, so it's added here."""
-    from django.utils import timezone
+    The Planner balance is the card's real balance now; the next bill adds
+    interest on top, estimated from what the last statement charged (or the
+    rate when it shows none). interest_in_balance: a projected balance that
+    already has the month's interest in it (next month's preview)."""
     from expenses.models import Statement
-    today = today or timezone.localdate()
     st = (Statement.objects.filter(account__debt=debt, new_balance__isnull=False)
           .order_by("-period_end", "-id").first())
     if not st:
         return None
-    pending = st.period_end >= month_start(today)
-    interest = (debt.current_balance * debt.annual_interest_rate / 1200).quantize(Decimal("0.01")) if pending else Decimal("0")
+    charged = None if interest_in_balance else last_interest(st)
+    interest = (Decimal("0") if interest_in_balance else charged if charged is not None
+                else (debt.current_balance * debt.annual_interest_rate / 1200).quantize(Decimal("0.01")))
     aim = max(st.new_balance - BELOW_STATEMENT, Decimal("0"))
     floor = (debt.current_balance + interest - aim).quantize(Decimal("1"), rounding=ROUND_UP)
     if floor <= 0:
         return None
     return {"statement_balance": st.new_balance, "statement_date": st.period_end.isoformat(),
-            "interest": interest, "interest_already_in_balance": not pending, "aim": aim, "floor": floor}
+            "interest": interest, "interest_from": "projected balance" if interest_in_balance else
+            "last statement" if charged is not None else "interest rate", "aim": aim, "floor": floor}
 
 
-def split_payments(cards, need, today=None):
+def split_payments(cards, need, today=None, interest_in_balance=False):
     """What to pay each card this month so the cards come down by `need`: every
     card gets its minimum, then the rest goes to the highest interest rate first
     (never more than a card owes). Cards without a limit just get their minimum.
     Every card gets at least enough to end $50 below its last statement."""
-    floors = {c.id: statement_floor(c, today) for c in cards}
+    floors = {c.id: statement_floor(c, today, interest_in_balance) for c in cards}
     pay = {c.id: min(max(c.minimum_payment, floors[c.id]["floor"] if floors[c.id] else 0),
                      c.current_balance + (floors[c.id]["interest"] if floors[c.id] else 0))
            for c in cards}

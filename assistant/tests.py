@@ -598,23 +598,29 @@ class BelowStatementTests(TestCase):
         Statement.objects.create(user=self.user, account=acct, filename="s.pdf", period_start=date(2026, 10, 15),
                                  period_end=date(2026, 11, 14), new_balance=Decimal("1000"), minimum_payment=Decimal("30"))
 
-    def test_floor_interest_already_in_balance(self):
-        # Last statement Nov 14; in December the Planner already added December's interest.
+    def test_floor_adds_the_next_bills_interest(self):
+        # No interest line on the statement: the rate. 1,200 + 24 -> 950 = 274.
         from financial_planner.usage_plan import split_payments, statement_floor
-        f = statement_floor(self.card, date(2026, 12, 2))
-        self.assertEqual(f["interest"], Decimal("0"))
-        self.assertEqual(f["floor"], Decimal("250"))              # 1,200 -> 950
+        f = statement_floor(self.card)
+        self.assertEqual((f["interest"], f["interest_from"]), (Decimal("24.00"), "interest rate"))
+        self.assertEqual(f["floor"], Decimal("274"))
         pays = split_payments([self.card], Decimal("0"), date(2026, 12, 2))
-        self.assertEqual(pays[0]["pay"], "250")
+        self.assertEqual(pays[0]["pay"], "274")
         self.assertEqual(pays[0]["below_statement"]["aim"], "950.00")
 
-    def test_floor_adds_interest_not_yet_added(self):
-        # A statement already came this month (Nov 14, now Nov 20): the next bill's
-        # interest comes with December, so it's added: 1,200 + 24 -> 950 = 274.
+    def test_floor_uses_the_interest_the_last_statement_charged(self):
+        from expenses.models import Statement, StatementTransaction
         from financial_planner.usage_plan import statement_floor
-        f = statement_floor(self.card, date(2026, 11, 20))
-        self.assertEqual(f["interest"], Decimal("24.00"))
-        self.assertEqual(f["floor"], Decimal("274"))
+        st = Statement.objects.get(account__debt=self.card)
+        StatementTransaction.objects.create(user=self.user, statement=st, account=st.account, date=st.period_end,
+                                            amount=Decimal("-18.40"), description="PURCHASE INTEREST", title="Interest")
+        f = statement_floor(self.card)
+        self.assertEqual((f["interest"], f["interest_from"]), (Decimal("18.40"), "last statement"))
+        self.assertEqual(f["floor"], Decimal("269"))                # 1,200 + 18.40 - 950 = 268.40
+
+    def test_projected_balance_already_has_its_interest(self):
+        from financial_planner.usage_plan import statement_floor
+        self.assertEqual(statement_floor(self.card, interest_in_balance=True)["floor"], Decimal("250"))
 
     def test_no_floor_when_below_statement(self):
         from financial_planner.usage_plan import statement_floor
@@ -626,7 +632,7 @@ class BelowStatementTests(TestCase):
         from financial_planner.usage_plan import statement_floor
         self.card.current_balance = Decimal("1000")
         self.card.save()
-        f = statement_floor(self.card, date(2026, 11, 20))       # next bill's interest: 1,000 x 2% = 20
+        f = statement_floor(self.card)                            # next bill's interest: 1,000 x 2% = 20
         self.assertEqual(f["floor"], Decimal("70"))
 
     def test_planner_uses_it_with_avalanche_too(self):
@@ -635,7 +641,7 @@ class BelowStatementTests(TestCase):
         with mock.patch("django.utils.timezone.localdate", return_value=date(2026, 12, 2)):
             sync_month_checklist(MonthlyPlan.objects.create(user=self.user, year=2026, month=12))
         row = ChecklistItem.objects.get(monthly_plan__user=self.user, category="debt_min", linked_debt=self.card)
-        self.assertEqual(row.amount, Decimal("250"))
+        self.assertEqual(row.amount, Decimal("274"))            # 1,200 + 24 interest -> 950
         self.assertIn("$50 below statement", row.label)
 
     def test_mark_paid_without_changing_the_balance(self):
@@ -656,7 +662,7 @@ class BelowStatementTests(TestCase):
         with mock.patch("django.utils.timezone.localdate", return_value=date(2026, 11, 20)):
             r = plan_card_payments(self.user)
             card = r["cards"][0]
-            self.assertEqual(card["above_last_statement"]["pay_at_least_this_month"], "274.00")
+            self.assertEqual(card["fifty_below_statement"]["pay_at_least_this_month"], "274.00")
             self.assertEqual(r["needed_this_month"], "274.00")
             self.assertTrue(all(Decimal(p["this_month"][0]["pay"]) >= Decimal("274") for p in r["plans"]))
             self.assertIn("warning", plan_card_payments(self.user, monthly_budget=100))     # covers the minimum, not the rule

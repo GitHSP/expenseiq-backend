@@ -260,7 +260,7 @@ def _desired_items(user, year=None, month=None, balances=None):
         if debt.debt_type != "credit_card":
             continue
         # Planning a later month from projected balances: its interest is in them already.
-        floor = statement_floor(debt, date(year, month, 1) if balances is not None and year and month else None)
+        floor = statement_floor(debt, interest_in_balance=balances is not None)
         row = next((f for _, f in desired
                     if f["category"] == "debt_min" and f.get("linked_debt") is not None and f["linked_debt"].id == debt.id), None)
         if not floor or row is None:
