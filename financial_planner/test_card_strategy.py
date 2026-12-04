@@ -79,14 +79,27 @@ class StrategyFillsTargetsTests(TestCase):
         filled = set_strategy(self.user, "usage", today=date(2026, 12, 3))
         targets = list(UsageTarget.objects.filter(user=self.user).values_list("month", "target"))
         self.assertEqual(targets[:3], [(date(2026, 12, 1), 90), (date(2027, 1, 1), 85), (date(2027, 2, 1), 80)])
-        self.assertEqual(len(targets), 12)
+        # It runs until the cards are paid off: 90% down to 0% by 5% a month.
+        self.assertEqual(len(targets), 19)
+        self.assertEqual(targets[-1], (date(2028, 6, 1), 0))
         self.assertTrue(filled)
 
     def test_existing_targets_are_kept(self):
         from .usage_plan import set_strategy, set_targets
-        set_targets(self.user, {"2026-12": 60})
+        set_targets(self.user, {"2026-12": 60, "2027-01": 50})
         self.assertIsNone(set_strategy(self.user, "usage", today=date(2026, 12, 3)))
-        self.assertEqual(list(UsageTarget.objects.filter(user=self.user).values_list("target", flat=True)), [60])
+        # Kept, then continued by the plan's own step (10%) until paid off.
+        self.assertEqual(list(UsageTarget.objects.filter(user=self.user).values_list("target", flat=True)),
+                         [60, 50, 40, 30, 20, 10, 0])
+
+    def test_a_plan_that_stops_in_may_keeps_going(self):
+        from .usage_plan import CardStrategy, continue_plan, set_targets
+        CardStrategy.objects.create(user=self.user, mode="usage")
+        set_targets(self.user, {"2026-12": 90, "2027-01": 85, "2027-02": 80, "2027-03": 75, "2027-04": 70, "2027-05": 65})
+        added = continue_plan(self.user, today=date(2026, 12, 3))
+        self.assertEqual(added["2027-06"], 60)
+        self.assertEqual(added["2028-06"], 0)
+        self.assertEqual(continue_plan(self.user, today=date(2026, 12, 3)), {})        # nothing more to add
 
     def test_avalanche_fills_nothing(self):
         from .usage_plan import set_strategy

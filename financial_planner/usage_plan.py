@@ -39,15 +39,17 @@ DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS = 90, 5, 12
 
 def set_strategy(user, mode, today=None):
     """Picking the usage plan with no targets from this month on fills them in:
-    90% this month, 5% lower each month (down to 30%), so the Planner always
-    has a target to follow. Returns the targets filled in, or None."""
+    90% this month, 5% lower each month until the cards are paid off, so the
+    Planner always has a target to follow. Returns the targets filled in, or None."""
     from django.utils import timezone
     if mode not in dict(CardStrategy.MODES):
         raise ValueError("Pay cards by 'avalanche' or 'usage'.")
     CardStrategy.objects.update_or_create(user=user, defaults={"mode": mode})
     first = month_start(today or timezone.localdate())
     if mode == "usage" and not UsageTarget.objects.filter(user=user, month__gte=first).exists():
-        return step_down(user, DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS, today)
+        filled = step_down(user, DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS, today)
+        return {**filled, **continue_plan(user, today)}
+    continue_plan(user, today)
     return None
 
 
@@ -68,6 +70,28 @@ def step_down(user, start, step, months=6, today=None):
     targets = {_add_months(first, i).strftime("%Y-%m"): max(start - step * i, min(start, STEP_FLOOR))
                for i in range(months)}
     return set_targets(user, targets)
+
+
+def continue_plan(user, today=None):
+    """The usage plan keeps going until the cards are paid off: after its last
+    month, the target keeps coming down by the plan's own monthly step (the
+    last two months' difference, else 5%) down to 0%. Only in usage mode, and
+    only adds months. Returns the months added."""
+    from django.utils import timezone
+    if get_strategy(user) != "usage":
+        return {}
+    first = month_start(today or timezone.localdate())
+    plan = list(UsageTarget.objects.filter(user=user, month__gte=first).order_by("month"))
+    if not plan or plan[-1].target == 0:
+        return {}
+    step = plan[-2].target - plan[-1].target if len(plan) > 1 else 0
+    step = step if step > 0 else DEFAULT_STEP
+    month, value, added = plan[-1].month, plan[-1].target, {}
+    while value > 0 and len(added) < 60:
+        month, value = _add_months(month, 1), max(value - step, 0)
+        UsageTarget.objects.update_or_create(user=user, month=month, defaults={"target": value})
+        added[month.strftime("%Y-%m")] = value
+    return added
 
 
 def usage_extras(user, year, month, planned, balances=None):

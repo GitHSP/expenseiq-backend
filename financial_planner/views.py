@@ -641,8 +641,12 @@ class UsagePlanView(APIView):
 
     def get(self, request):
         from .day_views import local_now
-        from .usage_plan import card_status
-        return Response(card_status(request.user, local_now(request.user).date()))
+        from .usage_plan import card_status, continue_plan
+        today = local_now(request.user).date()
+        if continue_plan(request.user, today):          # the plan runs until the cards are paid off
+            from .services import sync_current_month
+            sync_current_month(request.user)
+        return Response(card_status(request.user, today))
 
     def put(self, request):
         from .day_views import local_now
