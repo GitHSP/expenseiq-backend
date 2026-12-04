@@ -14,10 +14,18 @@ POINTS = 12
 
 def card_history(user, today):
     from expenses.models import Account, Statement
-    cards, by_account = {}, {}
-    for acc in Account.objects.filter(user=user, debt__isnull=False).select_related("debt"):
+    cards, by_account, seen = {}, {}, {}
+    for acc in Account.objects.filter(user=user, debt__isnull=False).select_related("debt").order_by("id"):
         rows = list(Statement.objects.filter(account=acc, new_balance__isnull=False)
                     .order_by("period_end").values_list("period_end", "new_balance"))
+        # The same statement under a second account for this card (uploaded
+        # twice): count it once, or that month shows double the balance.
+        mine, kept = seen.setdefault(acc.debt_id, set()), []
+        for r in rows:                      # (also twice under the same account)
+            if r not in mine:
+                mine.add(r)
+                kept.append(r)
+        rows = kept
         if not rows:
             continue
         by_account[acc.id] = rows

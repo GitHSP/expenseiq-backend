@@ -34,6 +34,19 @@ class CardHistoryTests(TestCase):
         self.assertEqual([p["month"] for p in h["total"]], ["2026-09", "2026-10"])
         self.assertEqual(amounts(h["total"]), [800, 1000])
 
+    def test_a_statement_under_two_accounts_counts_once(self):
+        dup = Account.objects.create(user=self.user, name="Card A again", kind="credit_card", debt=self.a)
+        Statement.objects.create(user=self.user, account=dup, filename="A-dup.pdf", period_start=date(2026, 9, 1),
+                                 period_end=date(2026, 9, 15), new_balance=Decimal("800"))
+        h = card_history(self.user, date(2026, 10, 31))
+        self.assertEqual([Decimal(p["balance"]) for p in h["cards"][self.a.id]], [900, 800, 700])
+        self.assertEqual([Decimal(p["balance"]) for p in h["total"]], [800, 1000])
+        # And twice under the same account.
+        Statement.objects.create(user=self.user, account=dup, filename="A-dup2.pdf", period_start=date(2026, 9, 1),
+                                 period_end=date(2026, 9, 15), new_balance=Decimal("800"))
+        self.assertEqual([Decimal(p["balance"]) for p in card_history(self.user, date(2026, 10, 31))["cards"][self.a.id]],
+                         [900, 800, 700])
+
     def test_month_change_and_api(self):
         self.assertIsNone(month_change(self.user, "2026-08"))
         self.assertEqual(Decimal(month_change(self.user, "2026-10")["change"]), 200)
