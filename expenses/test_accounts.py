@@ -425,13 +425,44 @@ class CardDebtTests(TestCase):
         self.other.refresh_from_db()
         self.assertEqual((self.other.current_balance, self.other.minimum_payment), (Decimal("500"), Decimal("70.00")))
 
+    def test_a_new_statement_sets_the_balance_less_payments_since(self):
+        from datetime import date as d, timedelta
+        from django.utils import timezone
+        from financial_planner.models import ChecklistItem
+        from financial_planner.services import get_or_create_current_plan
+        end = d.today() - timedelta(days=10)
+        # Paid 300 after the statement closed, ticked in the Planner (lowering the balance).
+        plan, _ = get_or_create_current_plan(self.user)
+        item = ChecklistItem.objects.filter(monthly_plan=plan, linked_debt=self.debt).first() or             ChecklistItem.objects.create(monthly_plan=plan, label="CIBC Visa", amount=300, category="debt_min",
+                                         linked_debt=self.debt)
+        ChecklistItem.objects.filter(id=item.id).update(is_completed=True, paid_amount=300, balance_adjusted=True,
+                                                        completed_at=timezone.now() - timedelta(days=5))
+        # The same payment on the bank statement isn't taken off twice; another one is.
+        self.client.post("/api/statements/import/", {"statements": [{
+            "filename": "chq.pdf", "file_hash": "chq-now", "period_start": (end - timedelta(days=20)).isoformat(),
+            "period_end": d.today().isoformat(),
+            "account": {"name": "CIBC Chequing", "kind": "chequing", "institution": "CIBC"},
+            "transactions": [
+                {"date": (d.today() - timedelta(days=5)).isoformat(), "description": "CIBC VISA 1234 PAYMENT", "amount": "-300.00", "kind": "transfer"},
+                {"date": (d.today() - timedelta(days=2)).isoformat(), "description": "CIBC VISA 1234 PAYMENT", "amount": "-50.00", "kind": "transfer"}],
+        }]}, format="json")
+        self.import_card("3494.00", "3170.48", end.isoformat(), [((end - timedelta(days=3)).isoformat(), "AMAZON.CA", "-20.00", "skipped")])
+        self.debt.refresh_from_db()
+        self.assertEqual(self.debt.current_balance, Decimal("2820.48"))         # 3,170.48 - 300 - 50
+        # Uploading it again changes nothing (the Planner balance is the user's between statements).
+        self.debt.current_balance = Decimal("2800")
+        self.debt.save()
+        self.import_card("3494.00", "3170.48", end.isoformat(), [((end - timedelta(days=3)).isoformat(), "AMAZON.CA", "-20.00", "skipped")])
+        self.debt.refresh_from_db()
+        self.assertEqual(self.debt.current_balance, Decimal("2800"))
+
     def test_planner_interest_applies_to_every_card(self):
         from datetime import date as d
         from financial_planner.services import _apply_monthly_interest
         self.import_card("3494.00", "3170.48", d.today().isoformat(), [(d.today().isoformat(), "PAYMENT", "500.00", "transfer")])
         _apply_monthly_interest(self.user, 1)
         self.debt.refresh_from_db(); self.other.refresh_from_db()
-        self.assertGreater(self.debt.current_balance, Decimal("1000"))        # statements don't set it, so interest is added
+        self.assertGreater(self.debt.current_balance, Decimal("3170.48"))     # interest goes on the statement balance
         self.assertGreater(self.other.current_balance, Decimal("500"))
 
     def test_monthly_summary_leaves_out_transfers(self):

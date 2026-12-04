@@ -2,9 +2,11 @@
 #
 # Credit-card accounts and their Planner debts: each card is linked to a
 # debt (matched by name, or chosen by the user), and the debt's minimum
-# payment, limit and due day follow the card's newest statement. The balance
-# doesn't: the Planner's balance is the user's own (lowered by the payments
-# they tick), and the statement's closing balance is shown beside it.
+# payment, limit and due day follow the card's newest statement. So does the
+# balance, once per new statement: the statement balance less payments made
+# since it closed (the user pays before the statement arrives). Between
+# statements the Planner's balance is the user's own (lowered by the payments
+# they tick).
 # Also: payments made to a card from the user's bank accounts since that
 # statement, so the balance stays current between statements.
 
@@ -41,6 +43,12 @@ def sync_debt(account, force=False):
     if not force and account.debt_synced_through and latest.period_end < account.debt_synced_through:
         return None          # an older statement: the debt already reflects a newer one
     changes = {}
+    # A statement newer than the last one the debt followed: the Planner balance
+    # becomes what it shows, less payments made to the card since it closed.
+    from datetime import date, timedelta
+    fresh = latest.period_end >= date.today() - timedelta(days=45)       # never from an old statement
+    if fresh and (account.debt_synced_through is None or latest.period_end > account.debt_synced_through):
+        changes["current_balance"] = balance_from_statement(account, debt, latest)
     if latest.minimum_payment is not None:
         changes["minimum_payment"] = latest.minimum_payment
     if latest.credit_limit is not None:
@@ -59,6 +67,30 @@ def sync_debt(account, force=False):
         account.save(update_fields=["debt_synced_through"])
     return {"account": account.name, "debt": debt.name, "balance": str(debt.current_balance),
             "statement_balance": str(max(latest.new_balance, Decimal("0.00")))} if changed else None
+
+
+def balance_from_statement(account, debt, statement):
+    """The card's balance now, from its statement: the statement balance less
+    the payments made after it closed. A payment ticked in the Planner that
+    lowered the balance counts; one ticked without changing the balance is
+    left for the Planner's projection (it subtracts those itself); a payment
+    seen only on a bank statement counts once."""
+    from datetime import timedelta
+    from financial_planner.models import ChecklistItem
+    after = statement.period_end
+    ticked = [(i.paid_amount or i.amount, i.completed_at.date(), i.balance_adjusted)
+              for i in ChecklistItem.objects.filter(linked_debt=debt, is_completed=True, completed_at__isnull=False)
+              if i.completed_at.date() > after]
+    paid = sum((amt for amt, _, adjusted in ticked if adjusted), Decimal("0"))
+    used = set()
+    for tx in payments_since(account, after):
+        match = next((n for n, (amt, day, _) in enumerate(ticked)
+                      if n not in used and amt == -tx.amount and abs((day - tx.date).days) <= 7), None)
+        if match is not None:
+            used.add(match)                           # the same payment as a ticked one
+            continue
+        paid += -tx.amount
+    return max(statement.new_balance - paid, Decimal("0.00")).quantize(Decimal("0.01"))
 
 
 def _card_words(account):
