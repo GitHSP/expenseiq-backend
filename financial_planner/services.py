@@ -268,7 +268,9 @@ def _desired_items(user, year=None, month=None, balances=None):
         want = min(floor["floor"], debt.current_balance + floor["interest"])
         if want > row["amount"]:
             row["amount"] = want
-            row["label"] = f"{debt.name} payment ($50 below statement)"
+            # A later month: an estimate until that month's statement is uploaded.
+            row["label"] = (f"{debt.name} payment (expected: $50 below next statement)" if balances is not None
+                            else f"{debt.name} payment ($50 below statement)")
             row["original_amount"], row["original_currency"] = None, ""
 
     # Whatever is left after every planned payment goes to the avalanche target.

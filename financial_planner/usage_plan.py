@@ -250,16 +250,28 @@ def statement_floor(debt, today=None, interest_in_balance=False):
           .order_by("-period_end", "-id").first())
     if not st:
         return None
-    charged = None if interest_in_balance else last_interest(st)
-    interest = (Decimal("0") if interest_in_balance else charged if charged is not None
-                else (debt.current_balance * debt.annual_interest_rate / 1200).quantize(Decimal("0.01")))
+    charged = last_interest(st)
+    rate_interest = (debt.current_balance * debt.annual_interest_rate / 1200).quantize(Decimal("0.01"))
+    if interest_in_balance:
+        # A later month: the statement printed before it will show about the
+        # projected balance, so that bill has to end $50 below it, with its own
+        # interest on top. Still never less than the old statement asks.
+        if debt.current_balance <= 0:
+            return None
+        interest = charged if charged is not None else rate_interest
+        old = (debt.current_balance - max(st.new_balance - BELOW_STATEMENT, Decimal("0"))).quantize(Decimal("1"), rounding=ROUND_UP)
+        floor = max((BELOW_STATEMENT + interest).quantize(Decimal("1"), rounding=ROUND_UP), old)
+        return {"statement_balance": debt.current_balance, "statement_date": None, "interest": interest,
+                "interest_from": "last statement" if charged is not None else "interest rate",
+                "aim": max(debt.current_balance - BELOW_STATEMENT, Decimal("0")), "floor": floor}
+    interest = charged if charged is not None else rate_interest
     aim = max(st.new_balance - BELOW_STATEMENT, Decimal("0"))
     floor = (debt.current_balance + interest - aim).quantize(Decimal("1"), rounding=ROUND_UP)
     if floor <= 0:
         return None
     return {"statement_balance": st.new_balance, "statement_date": st.period_end.isoformat(),
-            "interest": interest, "interest_from": "projected balance" if interest_in_balance else
-            "last statement" if charged is not None else "interest rate", "aim": aim, "floor": floor}
+            "interest": interest, "interest_from": "last statement" if charged is not None else "interest rate",
+            "aim": aim, "floor": floor}
 
 
 def split_payments(cards, need, today=None, interest_in_balance=False):

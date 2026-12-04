@@ -622,6 +622,14 @@ class BelowStatementTests(TestCase):
         from financial_planner.usage_plan import statement_floor
         self.assertEqual(statement_floor(self.card, interest_in_balance=True)["floor"], Decimal("250"))
 
+    def test_next_month_ends_50_below_the_statement_printed_before_it(self):
+        # Projected 900 is already under the old statement (1,000 - 50), but the
+        # next statement shows about 900: pay 50 + that bill's interest (18).
+        from financial_planner.usage_plan import statement_floor
+        self.card.current_balance = Decimal("900")
+        f = statement_floor(self.card, interest_in_balance=True)
+        self.assertEqual((f["floor"], f["aim"]), (Decimal("68"), Decimal("850")))
+
     def test_no_floor_when_below_statement(self):
         from financial_planner.usage_plan import statement_floor
         self.card.current_balance = Decimal("900")
