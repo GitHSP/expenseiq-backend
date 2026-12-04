@@ -78,7 +78,17 @@ def _month_figures(user, ym):
             continue
         if r["transfer"]:
             continue
-        if r["amount"] > 0 and r["account_kind"] != "credit_card":
+        if r["account_kind"] == "credit_card":
+            # Card purchases aren't spending: the payment from the bank is.
+            # Interest and fees are still reported.
+            text = f"{r['title']} {r['description']}"
+            if r["amount"] < 0 and is_charge(text):
+                if "interest" in text.lower() and "reversal" not in text.lower():
+                    interest -= r["amount"]
+                else:
+                    fees -= r["amount"]
+            continue
+        if r["amount"] > 0:
             text = f"{r['title']} {r['description']}"
             if counts_as_income(r.get("kind"), text, words, saved_only):
                 income += r["amount"]
@@ -86,7 +96,7 @@ def _month_figures(user, ym):
             if deposit_class(text, words) != "refund":
                 continue                            # money in that isn't income (a friend, own transfer)
             # a refund or reversal: lowers spending (falls through, negative)
-        value = -r["amount"]                       # card refunds come in negative
+        value = -r["amount"]                       # refunds come in negative
         text = f"{r['title']} {r['description']}"
         if is_charge(text):
             # Interest and fees aren't spending, but they're reported.

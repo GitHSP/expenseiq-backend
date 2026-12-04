@@ -30,6 +30,7 @@ class Expense(models.Model):
         ('Household',              'Household'),
         ('Other',                  'Other'),
         ('Immigration',            'Immigration'),
+        ('Credit card payment',    'Credit card payment'),
     ]
 
     user       = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='expenses')
@@ -170,6 +171,7 @@ class StatementTransaction(models.Model):
         ('transfer',  'Transfer between own accounts'),
         ('duplicate', 'Already recorded'),
         ('skipped',   'Not saved'),
+        ('card',      'Card purchase (counted when the card is paid)'),
     ]
     user        = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='statement_transactions')
     statement   = models.ForeignKey(Statement, on_delete=models.CASCADE, related_name='transactions')

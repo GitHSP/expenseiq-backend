@@ -16,6 +16,7 @@ from .models import Expense, Income, MerchantRule, StatementTransaction
 
 
 # A payment onto a credit card (money from the user's bank account).
+CARD_PAYMENT = "Credit card payment"            # card_spending.CATEGORY
 CARD_PAYMENT_RE = re.compile(r"\bPAYMENT\b|\bPAIEMENT\b", re.I)
 
 
@@ -165,7 +166,9 @@ def apply_rule(user, rule):
                 changes["title"] = rule.rename_to
             if rule.category and tx.category != rule.category:
                 changes["category"] = rule.category
-            if rule.treat_as == "transfer":
+            if rule.treat_as == "transfer" and tx.expense is not None and tx.expense.category == CARD_PAYMENT:
+                pass                                   # paying a card from the bank: that's the spending
+            elif rule.treat_as == "transfer":
                 for entry in (tx.expense, tx.income):
                     if entry is not None:
                         entry.delete()

@@ -1424,6 +1424,15 @@ def update_trip(user, destination=None, left=None, returned=None, new_left=None,
             "earliest_apply_date": brief["earliest_apply_date"], "days_counted": brief["days_counted"]}
 
 
+def get_card_spending(user, months=6, **kwargs):
+    from expenses.card_spending import analysis
+    try:
+        months = min(max(int(months or 6), 1), 24)
+    except (TypeError, ValueError):
+        months = 6
+    return {"ok": True, **analysis(user, months)}
+
+
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
     "get_daily_brief": get_daily_brief, "get_encouragement": get_encouragement,
@@ -1445,6 +1454,7 @@ TOOL_HANDLERS = {
     "set_budget": set_budget, "list_budgets": list_budgets, "delete_budget": delete_budget,
     "remember": remember, "forget": forget,
     "search_transactions": search_transactions,
+    "get_card_spending": get_card_spending,
     "get_accounts_overview": get_accounts_overview,
     "get_upcoming_payments": get_upcoming_payments,
     "get_financial_summary": get_financial_summary,
@@ -1877,8 +1887,9 @@ TOOL_SCHEMAS = [
             "about where money went or came from: a merchant ('Uber', 'Amazon'), a theme ('coffee', 'groceries'), "
             "a category, a card or account, a date range — and 'which card did I use?'. Returns totals, a "
             "breakdown by account/card, by merchant, by month and by category, and the matching transactions "
-            "(newest first). Transfers between the user's own accounts (incl. card payments) are left out "
-            "unless include_transfers is true; refunds on cards net off spending."
+            "(newest first). Card purchases are listed. Transfers between the user's own accounts and payments "
+            "to cards (category 'Credit card payment', counted as spending elsewhere) are left out unless "
+            "include_transfers is true; refunds on cards net off spending."
         ),
         "input_schema": {
             "type": "object",
@@ -1894,6 +1905,18 @@ TOOL_SCHEMAS = [
                 "limit": {"type": "integer", "description": "How many transactions to list (default 40, max 100). Totals always cover all matches."},
             },
         },
+    },
+    {
+        "name": "get_card_spending",
+        "description": (
+            "What was bought on the credit cards, from the card statements: per card (purchases, interest & "
+            "fees, refunds, paid, Planner balance), by category, top merchants and month by month, plus what "
+            "the bank paid to the cards. Card purchases aren't in the expenses: spending counts each payment "
+            "to a card from the bank (category 'Credit card payment'). Use this for 'what did I buy on my cards'."
+        ),
+        "input_schema": {"type": "object", "properties": {
+            "months": {"type": "integer", "description": "How many months back, this one included (default 6, max 24)."},
+        }},
     },
     {
         "name": "get_accounts_overview",

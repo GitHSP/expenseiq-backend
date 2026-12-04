@@ -5,21 +5,18 @@
 # fees) and what wasn't spending (card payments, own transfers), next to what
 # came in. Each copy of a row from overlapping statements is counted once.
 
-import re
 from calendar import monthrange
 from datetime import date
 from decimal import Decimal
 
 from .income_policy import counts_as_income, deposit_class, income_words, is_charge
-from .models import Account, MerchantRule, StatementTransaction
-from .rules import CARD_PAYMENT_RE, bill_share, is_shared, shared_matchers, shares_set
+from .models import MerchantRule, StatementTransaction
+from .card_spending import CATEGORY as CARD_CATEGORY
+from .rules import bill_share, is_shared, shared_matchers, shares_set
 from .statements_only import is_on
 
 D0 = Decimal("0")
 ABROAD = "Abroad Expense"
-# A bank row paying a credit card (the card's own statement shows it too).
-CARD_RE = re.compile(r"\bVISA\b|MASTERCARD|\bAMEX\b|AMERICAN EXPRESS|\bMBNA\b|CREDIT CARD|\bCARD\b|"
-                     r"CAPITAL ONE|TRIANGLE|ROGERS BANK|\bPC ?FINANCIAL\b|NEO ?FINANCIAL", re.I)
 
 
 def _money(v):
@@ -67,13 +64,12 @@ def breakdown(user, ym=None):
     friends = shared_matchers(user, "friend")
     bill_rules = list(MerchantRule.objects.filter(user=user, treat_as="bill"))
     at_share = shares_set(user)
-    card_names = [w.lower() for a in Account.objects.filter(user=user, kind="credit_card")
-                  for w in re.findall(r"[A-Za-z]{4,}", a.name)]
 
     spending = _Section("spending", "Spending by category", True)
     abroad = _Section("abroad", "Sent abroad", True, "Lemfi, Wise and other money transfers.")
     charges = _Section("charges", "Interest & fees", True, "Money lost to the banks.")
-    cards = _Section("cards", "Card payments", False, "Paying off cards. The purchases already count above.")
+    cards = _Section("cards", "Card payments", True,
+                     "Paid to your cards from the bank. What you bought on them is under Analytics → Cards.")
     moved = _Section("transfers", "Own transfers", False, "Money moving between your own accounts.")
     money_in = _Section("in", "Money in", False)
 
@@ -89,25 +85,18 @@ def breakdown(user, ym=None):
         on_card = tx.account.kind == "credit_card"
         if tx.amount < 0 and not on_card:
             bank_out += -tx.amount
+        if on_card:
+            continue                                   # card purchases count when the card is paid (Cards view)
+        if tx.expense is not None and tx.expense.category == CARD_CATEGORY:
+            cards.add(tx.expense.title, tx.expense.amount, tx)
+            continue
         if tx.kind == "transfer":
-            if on_card:
-                if tx.amount > 0:
-                    cards.add(tx.account.name, tx.amount, tx)          # payment received on the card
-                else:
-                    moved.add("Out of cards", -tx.amount, tx)
-            elif tx.amount < 0:
-                looks_card = CARD_RE.search(text) or (CARD_PAYMENT_RE.search(text) and any(
-                    n in text.lower() for n in card_names))
-                if not looks_card:
-                    moved.add("Out", -tx.amount, tx)
-                # card payments are listed from the card's side
+            if tx.amount < 0:
+                moved.add("Out", -tx.amount, tx)
             else:
                 moved.add("In", tx.amount, tx)
             continue
         if tx.amount > 0:
-            if on_card:
-                spending.add("Refunds", -tx.amount, tx)                # a refund lowers spending
-                continue
             if roommates and is_shared(text, roommates):
                 money_in.add("Roommates (toward bills)", tx.amount, tx)
                 if not at_share:
@@ -138,7 +127,7 @@ def breakdown(user, ym=None):
 
     if roommates_paid:
         spending.groups.setdefault("Roommates paid back", {"total": D0, "items": []})["total"] -= roommates_paid
-    sections = [s.out() for s in (spending, abroad, charges, cards, moved, money_in)]
+    sections = [s.out() for s in (spending, cards, abroad, charges, moved, money_in)]
     counted = sum((Decimal(s["total"]) for s in sections if s["counted"]), D0)
     income = sum((Decimal(g["total"]) for g in sections[-1]["groups"] if g["name"].startswith("Income")), D0)
     return {"month": ym, "months": available, "sections": sections,

@@ -207,8 +207,9 @@ def _card(account):
 class MonthlySummaryView(APIView):
     """GET /api/statements/summary/ — income and spending per month across all
     accounts, from the uploaded statements. Transfers between the user's own
-    accounts (incl. card payments) are left out; card refunds reduce spending;
-    what roommates pay toward shared bills reduces spending and isn't income."""
+    accounts are left out. Card purchases aren't spending here: a payment to a
+    card from the bank is (the Cards view breaks the purchases down). What
+    roommates pay toward shared bills reduces spending and isn't income."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -257,7 +258,9 @@ class MonthlySummaryView(APIView):
                 owner["by"][who] = owner["by"].get(who, Decimal("0")) + amount
             elif kind == "transfer":
                 continue
-            elif amount > 0 and acct_kind != "credit_card":
+            elif acct_kind == "credit_card":
+                continue                         # card purchases count when the bank pays the card
+            elif amount > 0:
                 if counts_as_income(kind, f"{title} {desc}", words, saved_only):
                     m["income"] += amount
                 elif deposit_class(f"{title} {desc}", words) == "refund":
@@ -292,6 +295,21 @@ class StatementBreakdownView(APIView):
     def get(self, request):
         from .statement_breakdown import breakdown
         return Response(breakdown(request.user, request.query_params.get("month")))
+
+
+class CardAnalysisView(APIView):
+    """GET /api/statements/cards/?months=6 — what was bought on the credit
+    cards (by card, category, merchant and month), interest and fees, and
+    what the bank paid to them."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .card_spending import analysis
+        try:
+            months = min(max(int(request.query_params.get("months") or 6), 1), 24)
+        except ValueError:
+            months = 6
+        return Response(analysis(request.user, months))
 
 
 class AccountDetailView(APIView):
@@ -492,6 +510,8 @@ class TransactionDetailView(APIView):
             return Response({"error": "kind must be expense, income, transfer or skipped."},
                             status=status.HTTP_400_BAD_REQUEST)
         category = request.data.get("category") or ""
+        if kind == "expense" and tx.account.kind == "credit_card":
+            kind = "card"                        # a card purchase: counted when the card is paid
         with transaction.atomic(), activity_context(source="app", reason=f"Changed on statement {tx.statement.filename}"):
             if kind != "expense" and tx.expense_id:
                 tx.expense.delete()
@@ -513,6 +533,10 @@ class TransactionDetailView(APIView):
                     tx.expense = Expense.objects.create(user=request.user, title=tx.title, amount=abs(tx.amount),
                                                         category=cat, date=tx.date, notes=notes)
                 tx.category = cat
+            elif kind == "card":
+                from .categories import usable
+                valid = set(usable(request.user))
+                tx.category = category if category in valid else tx.category or                     _match(EXPENSE_RULES, tx.description, "Other")
             elif kind == "income":
                 valid = {c[0] for c in Income.CATEGORIES}
                 cat = category if category in valid else tx.category if tx.category in valid else "Other"

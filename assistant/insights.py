@@ -94,6 +94,9 @@ def _money(v):
     return str(Decimal(v).quantize(Decimal("0.01")))
 
 
+CARD_PAYMENT = "Credit card payment"              # expenses.card_spending.CATEGORY
+
+
 def _rows(user, date_from, date_to):
     """Every transaction the user has, as dicts: statement rows first, then
     expenses/income that aren't on a statement."""
@@ -153,6 +156,11 @@ def search_transactions(user, query=None, theme=None, category=None, account=Non
         if shared and r["amount"] > 0 and not patterns and is_shared(f"{r['title']} {r['description']}", shared):
             continue
         if r["transfer"] and not include_transfers:
+            continue
+        # A payment to a card already counts as spending in the totals, but here the
+        # purchases on the card are listed, so the payment would count them twice.
+        if (r["category"] == CARD_PAYMENT and not include_transfers
+                and not (category and "card" in str(category).lower())):
             continue
         if direction == "spending" and r["amount"] >= 0 and not (r["account_kind"] == "credit_card" and patterns):
             continue                        # card refunds for the same merchant are kept to net them off

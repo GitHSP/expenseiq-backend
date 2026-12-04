@@ -294,6 +294,9 @@ class StatementImportView(APIView):
             # shares aren't income, own-account transfers aren't either).
             from .rules import apply_all_rules
             apply_all_rules(request.user)
+            # Card purchases leave Expenses; payments to the cards from the bank count instead.
+            from .card_spending import sync as card_sync
+            cards = card_sync(request.user)
             # Statements only: deposits skipped as "already recorded" whose entry is gone count as income.
             from .statements_only import convert_deposits, is_on
             if is_on(request.user):
@@ -326,7 +329,8 @@ class StatementImportView(APIView):
             "statements_saved":  statements_saved,
             "statements_updated": getattr(self, "resync_stats", {}).get("statements", 0),
             "debts_updated":     debts_updated,
-            "replaced_temporary": replaced,
+            "replaced_temporary": replaced + cards["temporary_removed"],
+            "card_payments": cards["payments"],
             "resync": getattr(self, "resync_stats", None),
         }, status=status.HTTP_201_CREATED)
 
@@ -352,11 +356,13 @@ class StatementImportView(APIView):
                 if acct.get("id") not in accounts:
                     raise ValueError(f"Choose an account for {filename}.")
                 account = {"id": acct["id"]}
+                on_card = accounts[acct["id"]].kind == "credit_card"
             else:
                 name = str(acct.get("name") or "").strip()[:100]
                 if not name:
                     raise ValueError(f"Name the account for {filename}.")
                 kind = acct.get("kind") if acct.get("kind") in dict(Account.KINDS) else "other"
+                on_card = kind == "credit_card"
                 account = {"name": name, "kind": kind,
                            "institution": str(acct.get("institution") or "")[:50],
                            "last4": re.sub(r"\D", "", str(acct.get("last4") or ""))[-4:]}
@@ -373,7 +379,11 @@ class StatementImportView(APIView):
                 description = str(t.get("description") or t.get("title") or "")[:255]
                 entry = t.get("import")
                 index = None
-                if entry is not None:
+                if on_card and isinstance(entry, dict) and entry.get("kind") == "expense":
+                    # A card purchase isn't an expense: the card payment from the bank is.
+                    # The row keeps its title and category; card_spending.sync files it.
+                    entry = {**entry, "kind": "skipped"}
+                if entry is not None and not (isinstance(entry, dict) and entry.get("kind") == "skipped"):
                     if not isinstance(entry, dict):
                         raise ValueError(f"{filename} has an invalid transaction.")
                     index = len(entries)
