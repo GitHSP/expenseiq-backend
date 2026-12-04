@@ -44,36 +44,42 @@ def typed_in_income(user):
     return Income.objects.filter(user=user).exclude(id__in=linked).exclude(notes__startswith=IMPORTED)
 
 
-def _deposits(user, manual_income):
+def _deposits(user, manual_income, replace=True, kinds=("skipped", "duplicate")):
     """Deposits on bank accounts that become income: [(row, category)].
-    Rows already recorded by hand take that entry's category; rows that are
-    only a copy from an overlapping statement are left out."""
+    A row skipped as "already recorded" counts unless the same deposit is
+    already income (a copy from an overlapping statement), even when the entry
+    it matched has since been deleted. replace: a typed-in entry for the same
+    deposit is being removed, so the row takes its place (and its category);
+    otherwise the typed-in entry stays and the row is left out."""
     from .income_policy import deposit_class, income_category, income_words, is_charge
     from .rules import is_shared, shared_matchers
     words = income_words(user)
     not_income = shared_matchers(user) + shared_matchers(user, "friend")
     rows = (StatementTransaction.objects.filter(user=user, amount__gt=0, income__isnull=True,
-                                                kind__in=("skipped", "duplicate"))
+                                                kind__in=kinds)
             .exclude(account__kind="credit_card").order_by("date", "id"))
-    seen = {(t.date, t.amount, t.description.lower()) for t in StatementTransaction.objects.filter(
-        user=user, amount__gt=0, kind="income").exclude(account__kind="credit_card")}
+    counted = {}                              # (account, amount) -> dates already income
+    for t in StatementTransaction.objects.filter(user=user, amount__gt=0, kind="income").exclude(account__kind="credit_card"):
+        counted.setdefault((t.account_id, t.amount), []).append(t.date)
+
+    def already(tx):
+        return any(abs((d - tx.date).days) <= 3 for d in counted.get((tx.account_id, tx.amount), []))
     by_amount = {}
     for i in manual_income:
         by_amount.setdefault(i.amount, []).append(i)
     used, out = set(), []
     for tx in rows:
         text = f"{tx.title} {tx.description}"
-        key = (tx.date, tx.amount, tx.description.lower())
-        if key in seen or is_shared(text, not_income) or deposit_class(text, words, True) != "income":
+        if already(tx) or is_shared(text, not_income) or deposit_class(text, words, True) != "income":
             continue
         typed = _closest(by_amount.get(tx.amount, []), tx.amount, tx.date, used)
-        if tx.kind == "duplicate" and not typed:
-            continue                          # recorded already, from another statement
         if typed:
             used.add(typed.id)
+            if not replace:
+                continue                      # typed in, and it stays: already counted
         if is_charge(text) and "interest" not in text.lower():
             continue                          # a fee coming back
-        seen.add(key)
+        counted.setdefault((tx.account_id, tx.amount), []).append(tx.date)
         out.append((tx, typed.category if typed else income_category(text, words)))
     return out
 
@@ -117,7 +123,8 @@ def preview(user):
     pairs = _matches(user, manual)
     total = sum((e.amount for e in manual), Decimal("0"))
     typed_income = list(typed_in_income(user))
-    deposits = _deposits(user, typed_income)
+    # Before the switch: what it would do. After: deposits not counted yet (the button).
+    deposits = _deposits(user, typed_income, replace=not is_on(user))
     return {
         "income_typed_in": len(typed_income),
         "income_typed_in_total": str(sum((i.amount for i in typed_income), Decimal("0"))),
@@ -187,6 +194,25 @@ def switch_on(user):
             "from_statements": len(pairs), "from_statements_total": str(added),
             "income_removed": income_count, "income_removed_total": str(income_total),
             "deposits_to_income": len(deposits), "deposits_to_income_total": str(deposit_total)}
+
+
+def convert_deposits(user, kinds=("skipped", "duplicate")):
+    """With statements only on: deposits that aren't counted yet become income
+    (after an upload, or when the user asks). Returns (count, total)."""
+    deposits = _deposits(user, list(typed_in_income(user)), replace=False, kinds=kinds)
+    if not deposits:
+        return 0, Decimal("0")
+    with transaction.atomic(), activity_context(source="app", quiet={"income"}):
+        for tx, category in deposits:
+            tx.income = Income.objects.create(user=user, title=tx.title, amount=tx.amount, category=category,
+                                              date=tx.date, notes=f"{IMPORTED} {tx.statement.filename}")
+            tx.kind, tx.category = "income", category
+            tx.save(update_fields=["income", "kind", "category"])
+    total = sum((tx.amount for tx, _ in deposits), Decimal("0"))
+    log_activity(user, "income", "created", f"{len(deposits)} bank deposits counted as income",
+                 details={"count": len(deposits), "total": str(total)}, source="app",
+                 reason="Statements only: every bank deposit is income")
+    return len(deposits), total
 
 
 def switch_off(user):

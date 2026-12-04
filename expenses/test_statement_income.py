@@ -104,3 +104,30 @@ class StatementIncomeTests(TestCase):
         StatementsOnly.objects.create(user=self.user)
         after = [r.get("not_income") for r in apply_to_preview(self.user, rows(), {0: "chequing"})]
         self.assertEqual(after, [None, "friend", "refund"])
+
+    def test_deposits_whose_typed_entry_was_deleted_still_count(self):
+        self.typed_income("Pay", "1250.00", "2026-11-13")
+        self.statement("chq-a.pdf", "chequing", "Chequing", "2026-11-20", [
+            ("2026-11-13", "PAY EMPLOYER LTD", "1250.00", "duplicate", None),     # matched the typed entry
+        ])
+        self.statement("chq-b.pdf", "chequing", "Chequing", "2026-11-30", [
+            ("2026-11-13", "PAY EMPLOYER LTD", "1250.00", "duplicate", None),     # overlapping statement copy
+        ])
+        Income.objects.filter(user=self.user).delete()                         # the user deleted typed income first
+        res = self.client.post("/api/expenses/statements-only/", {"on": True}, format="json")
+        self.assertEqual(res.data["deposits_to_income"], 1)
+        self.assertEqual(list(Income.objects.filter(user=self.user).values_list("amount", flat=True)), [Decimal("1250.00")])
+
+    def test_after_the_switch_the_button_counts_what_was_left_out(self):
+        from .models import StatementsOnly
+        self.statement("chq.pdf", "chequing", "Chequing", "2026-11-30", [
+            ("2026-11-30", "ATM DEPOSIT BRANCH", "150.00", "duplicate", None),
+            ("2026-11-27", "PAY EMPLOYER LTD", "1375.00", "duplicate", None),
+        ])
+        StatementsOnly.objects.create(user=self.user)
+        self.typed_income("Cash job", "1375.00", "2026-11-27")             # typed after the switch: it stays
+        self.assertEqual(self.client.get("/api/expenses/statements-only/").data["deposits_to_income"], 1)
+        res = self.client.post("/api/expenses/statements-only/", {"deposits": True}, format="json")
+        self.assertEqual((res.data["deposits_counted"], res.data["deposits_to_income"]), (1, 0))
+        self.assertEqual(sorted(Income.objects.filter(user=self.user).values_list("amount", flat=True)),
+                         [Decimal("150.00"), Decimal("1375.00")])

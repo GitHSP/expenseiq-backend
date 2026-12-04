@@ -42,7 +42,8 @@ class ExpenseListCreateView(generics.ListCreateAPIView):
 class StatementsOnlyView(APIView):
     """GET /api/expenses/statements-only/  what switching would do (or did).
     POST {"on": true}  remove typed-in expenses and follow the statements;
-    POST {"on": false} stop (temporary expenses are kept for good)."""
+    POST {"on": false} stop (temporary expenses are kept for good);
+    POST {"deposits": true} count bank deposits not counted yet as income."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -50,8 +51,13 @@ class StatementsOnlyView(APIView):
         return Response(preview(request.user))
 
     def post(self, request):
-        from .statements_only import preview, switch_off, switch_on
+        from .statements_only import convert_deposits, is_on, preview, switch_off, switch_on
         on = request.data.get("on")
+        if request.data.get("deposits") is True:
+            if not is_on(request.user):
+                return Response({"error": "Turn on statements only first."}, status=status.HTTP_400_BAD_REQUEST)
+            count, total = convert_deposits(request.user)
+            return Response({**preview(request.user), "deposits_counted": count, "deposits_counted_total": str(total)})
         if on is True:
             result = switch_on(request.user)
         elif on is False:
@@ -288,6 +294,10 @@ class StatementImportView(APIView):
             # shares aren't income, own-account transfers aren't either).
             from .rules import apply_all_rules
             apply_all_rules(request.user)
+            # Statements only: deposits skipped as "already recorded" whose entry is gone count as income.
+            from .statements_only import convert_deposits, is_on
+            if is_on(request.user):
+                convert_deposits(request.user, kinds=("duplicate",))
             from financial_planner.services import refresh_average_pay, sync_current_month
             # New pay or a card's new due day / minimum: this month's payments follow.
             if refresh_average_pay(request.user) or debts_updated:
