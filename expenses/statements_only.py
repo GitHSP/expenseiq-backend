@@ -44,13 +44,14 @@ def typed_in_income(user):
     return Income.objects.filter(user=user).exclude(id__in=linked).exclude(notes__startswith=IMPORTED)
 
 
-def _deposits(user, manual_income, replace=True, kinds=("skipped", "duplicate")):
+def _deposits(user, manual_income, replace=True, kinds=("skipped", "duplicate"), strict=False):
     """Deposits on bank accounts that become income: [(row, category)].
     A row skipped as "already recorded" counts unless the same deposit is
     already income (a copy from an overlapping statement), even when the entry
     it matched has since been deleted. replace: a typed-in entry for the same
     deposit is being removed, so the row takes its place (and its category);
-    otherwise the typed-in entry stays and the row is left out."""
+    otherwise the typed-in entry stays and the row is left out. strict: only
+    pay, benefits and ATM deposits (not every deposit)."""
     from .income_policy import deposit_class, income_category, income_words, is_charge
     from .rules import is_shared, shared_matchers
     words = income_words(user)
@@ -70,7 +71,7 @@ def _deposits(user, manual_income, replace=True, kinds=("skipped", "duplicate"))
     used, out = set(), []
     for tx in rows:
         text = f"{tx.title} {tx.description}"
-        if already(tx) or is_shared(text, not_income) or deposit_class(text, words, True) != "income":
+        if already(tx) or is_shared(text, not_income) or deposit_class(text, words, not strict) != "income":
             continue
         typed = _closest(by_amount.get(tx.amount, []), tx.amount, tx.date, used)
         if typed:
@@ -101,6 +102,7 @@ def _matches(user, manual):
     one row at most, so a row that's only a copy from an overlapping statement
     isn't turned into a second expense."""
     rows = (StatementTransaction.objects.filter(user=user, kind="duplicate", amount__lt=0, expense__isnull=True)
+            .exclude(account__kind="credit_card")          # card purchases count when the card is paid
             .select_related("statement").order_by("date", "id"))
     by_amount = {}
     for e in manual:
@@ -196,10 +198,11 @@ def switch_on(user):
             "deposits_to_income": len(deposits), "deposits_to_income_total": str(deposit_total)}
 
 
-def convert_deposits(user, kinds=("skipped", "duplicate")):
+def convert_deposits(user, kinds=("skipped", "duplicate"), strict=False):
     """With statements only on: deposits that aren't counted yet become income
-    (after an upload, or when the user asks). Returns (count, total)."""
-    deposits = _deposits(user, list(typed_in_income(user)), replace=False, kinds=kinds)
+    (after an upload, or when the user asks). strict: only pay, benefits and
+    ATM deposits. Returns (count, total)."""
+    deposits = _deposits(user, list(typed_in_income(user)), replace=False, kinds=kinds, strict=strict)
     if not deposits:
         return 0, Decimal("0")
     with transaction.atomic(), activity_context(source="app", quiet={"income"}):
@@ -247,3 +250,31 @@ def replace_pending(user, expenses):
         with activity_context(quiet={"expense"}):
             Expense.objects.filter(id__in=gone).delete()
     return len(gone)
+
+
+def pay_as_salary(user):
+    """Income saved from a statement as "Other" that is pay from an employer
+    ("WIDGET CO LTD", "PAYROLL") becomes Salary. Returns how many changed."""
+    from .income_policy import income_category, income_words
+    words = income_words(user)
+    changed = 0
+    for tx in (StatementTransaction.objects.filter(user=user, kind="income", income__category="Other")
+               .select_related("income")):
+        if income_category(f"{tx.title} {tx.description}", words) == "Salary":
+            tx.income.category = "Salary"
+            tx.income.save(update_fields=["category"])
+            tx.category = "Salary"
+            tx.save(update_fields=["category"])
+            changed += 1
+    return changed
+
+
+def tidy_income(user):
+    """After an upload (and once on deploy), with statements only on: deposits
+    already recorded whose entry is gone, and pay/benefits/ATM deposits left
+    unticked, count as income; employer pay is filed as Salary."""
+    if not is_on(user):
+        return 0, Decimal("0"), 0
+    n1, t1 = convert_deposits(user, kinds=("duplicate",))
+    n2, t2 = convert_deposits(user, kinds=("skipped",), strict=True)
+    return n1 + n2, t1 + t2, pay_as_salary(user)

@@ -291,7 +291,7 @@ class AccountsApiTests(TestCase):
         self.assertTrue(all(i["pre_authorized"] for i in data["items"] if i["name"] == "Realstar Corp"))
 
     def test_delete_statement_with_its_entries(self):
-        self.import_from_preview(self.preview("cibc-visa.pdf").data)
+        self.import_from_preview(self.preview("td-chequing.pdf").data)
         statement = Statement.objects.get()
         self.assertTrue(Expense.objects.exists())
         res = self.client.delete(f"/api/statements/{statement.id}/?delete_entries=1")
@@ -446,7 +446,8 @@ class CardDebtTests(TestCase):
                              {"date": "2026-10-06", "description": "TO CARD 1234", "amount": "-500.00", "kind": "transfer"}],
         }]}, format="json")
         data = self.client.get("/api/statements/summary/").data
-        self.assertEqual(data["months"], [{"month": "2026-10", "income": "2000.00", "expenses": "80.00", "net": "1920.00", "shared_by_others": "0.00", "shared_by": {}, "shared_bills": {}, "my_shares": {}, "bills_at_share": False}])
+        # Card purchases and refunds aren't counted: the payment to the card from the bank is.
+        self.assertEqual(data["months"], [{"month": "2026-10", "income": "2000.00", "expenses": "500.00", "net": "1500.00", "shared_by_others": "0.00", "shared_by": {}, "shared_bills": {}, "my_shares": {}, "bills_at_share": False}])
 
 
 class RuleApiTests(TestCase):

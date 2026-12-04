@@ -298,9 +298,8 @@ class StatementImportView(APIView):
             from .card_spending import sync as card_sync
             cards = card_sync(request.user)
             # Statements only: deposits skipped as "already recorded" whose entry is gone count as income.
-            from .statements_only import convert_deposits, is_on
-            if is_on(request.user):
-                convert_deposits(request.user, kinds=("duplicate",))
+            from .statements_only import tidy_income
+            tidy_income(request.user)
             from financial_planner.services import refresh_average_pay, sync_current_month
             # New pay or a card's new due day / minimum: this month's payments follow.
             if refresh_average_pay(request.user) or debts_updated:

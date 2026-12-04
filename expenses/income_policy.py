@@ -75,9 +75,10 @@ def counts_as_income(kind, text, words=(), saved_only=False):
     income, or is pay / a benefit / an ATM deposit whatever happened to it
     on import (already recorded by hand, or not saved). With statements only
     (saved_only), deposits are saved as income on import, so what's left out
-    (refunds, friends, ones the user unticked) stays out."""
+    (refunds, friends, ones the user unticked) stays out, except pay,
+    benefits and ATM deposits: those are income whatever happened on import."""
     if saved_only:
-        return kind == "income"
+        return kind == "income" or (kind in ("duplicate", "skipped") and deposit_class(text, words) == "income")
     return kind == "income" or (kind in ("duplicate", "skipped") and deposit_class(text, words) == "income")
 
 

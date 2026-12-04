@@ -24,7 +24,7 @@ class StatementsOnlyTests(TestCase):
             txs.append(t)
         res = self.client.post("/api/statements/import/", {"statements": [{
             "filename": name or f"visa-{end}.pdf", "file_hash": f"h-{name or end}", "period_start": rows[0][0], "period_end": end,
-            "account": {"name": "Visa", "kind": "credit_card", "institution": "CIBC"},
+            "account": {"name": "Chequing", "kind": "chequing", "institution": "CIBC"},
             "transactions": txs}]}, format="json")
         self.assertEqual(res.status_code, 201, res.data)
         return res

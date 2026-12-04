@@ -79,19 +79,23 @@ class StatementIncomeTests(TestCase):
         ])
         self.statement("chq.pdf", "chequing", "Chequing", "2026-11-30", [
             ("2026-11-01", "PAYROLL ACME", "2000.00", "income", ("income", "Salary")),
+            ("2026-11-04", "HARDWARE STORE", "-60.00", "expense", ("expense", "Household")),
+            ("2026-11-06", "LEMFI TRANSFER", "-200.00", "expense", ("expense", "Abroad Expense")),
+            ("2026-11-08", "MONTHLY FEE", "-4.00", "skipped", None),
             ("2026-11-12", "PAYMENT VISA", "-500.00", "transfer", None),
             ("2026-11-15", "TO SAVINGS", "-100.00", "transfer", None),
         ])
         data = self.client.get("/api/statements/breakdown/?month=2026-11").data
         sections = {s["key"]: s for s in data["sections"]}
         groups = {g["name"]: g["total"] for g in sections["spending"]["groups"]}
-        self.assertEqual(groups, {"Household": "80.00", "Refunds": "-10.00"})
-        self.assertEqual(sections["abroad"]["total"], "300.00")
-        self.assertEqual(sections["charges"]["total"], "25.00")
-        self.assertEqual(sections["cards"]["groups"][0]["name"], "Visa")
+        # Card purchases aren't here: the payment to the card is.
+        self.assertEqual(groups, {"Household": "60.00"})
+        self.assertEqual(sections["abroad"]["total"], "200.00")
+        self.assertEqual(sections["charges"]["total"], "4.00")
+        self.assertEqual(sections["cards"]["groups"][0]["name"], "Visa payment")
         self.assertEqual(sections["cards"]["total"], "500.00")
-        self.assertEqual(sections["transfers"]["total"], "100.00")          # the card payment isn't listed twice
-        self.assertEqual((data["spent"], data["income"], data["bank_out"]), ("395.00", "2000.00", "600.00"))
+        self.assertEqual(sections["transfers"]["total"], "100.00")
+        self.assertEqual((data["spent"], data["income"], data["bank_out"]), ("764.00", "2000.00", "864.00"))
 
     def test_preview_ticks_every_deposit_after_the_switch(self):
         from .models import StatementsOnly
@@ -131,3 +135,16 @@ class StatementIncomeTests(TestCase):
         self.assertEqual((res.data["deposits_counted"], res.data["deposits_to_income"]), (1, 0))
         self.assertEqual(sorted(Income.objects.filter(user=self.user).values_list("amount", flat=True)),
                          [Decimal("150.00"), Decimal("1375.00")])
+
+    def test_pay_left_unticked_counts_as_income_and_employer_pay_is_salary(self):
+        self.client.post("/api/expenses/statements-only/", {"on": True}, format="json")
+        self.statement("chq-dec.pdf", "chequing", "Chequing", "2026-12-31", [
+            ("2026-12-05", "ACME WIDGETS LTD", "1250.00", "skipped", ("income", "Other")),
+            ("2026-12-12", "PAY ACME WIDGETS LTD", "1375.00", "skipped", None),        # unticked on import
+            ("2026-12-14", "E-TRANSFER SOMEONE", "40.00", "skipped", None),            # unticked: stays out
+        ])
+        got = {(i.title, i.amount, i.category) for i in Income.objects.filter(user=self.user)}
+        self.assertEqual(got, {("Acme Widgets Ltd", Decimal("1250.00"), "Salary"),
+                               ("Pay Acme Widgets Ltd", Decimal("1375.00"), "Salary")})
+        b = self.client.get("/api/statements/breakdown/", {"month": "2026-12"}).data
+        self.assertEqual(b["income"], "2625.00")

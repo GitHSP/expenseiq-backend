@@ -24,3 +24,10 @@ class Command(BaseCommand):
                 self.stdout.write(f"user {user.id}: {c['expenses_removed']} card purchases out of expenses, "
                                   f"{c['payments']} card payments counted")
         self.stdout.write("Card spending sorted.")
+        # Statements only: pay left out of income counts, employer pay is Salary.
+        from expenses.models import StatementsOnly
+        from expenses.statements_only import tidy_income
+        for so in StatementsOnly.objects.select_related("user"):
+            n, total, salary = tidy_income(so.user)
+            if n or salary:
+                self.stdout.write(f"user {so.user_id}: {n} deposits counted as income, {salary} filed as Salary")
