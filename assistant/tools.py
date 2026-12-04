@@ -1424,6 +1424,39 @@ def update_trip(user, destination=None, left=None, returned=None, new_left=None,
             "earliest_apply_date": brief["earliest_apply_date"], "days_counted": brief["days_counted"]}
 
 
+def get_next_month_plan(user, **kwargs):
+    """Next month's Planner preview: what its checklist will hold."""
+    from financial_planner.services import preview_next_month
+    p = preview_next_month(user)
+    money = lambda v: str(v) if v is not None else None
+    rows = lambda items: [{"label": r["label"], "amount": money(r["amount"]), "due_day": r["due_day"],
+                           "category": r["category"], "auto_debit": r["is_auto_debit"]} for r in items]
+    debt = [r for r in p["payments"] if r["category"] in ("debt_min", "debt_extra")]
+    return {"ok": True, "month": f"{p['year']}-{p['month']:02d}", "payments": rows(p["payments"]),
+            "income": rows(p["income"]), "income_total": money(p["income_total"]),
+            "payments_total": money(p["payments_total"]),
+            "debt_payments_total": money(sum((r["amount"] for r in debt), Decimal("0")) + (p.get("extra") or 0)),
+            "left_over": money(p["left_over"]),
+            "extra_payment_to": p["extra_to"] or None, "extra_payment": money(p.get("extra")),
+            "card_usage": p.get("card_usage"),
+            "note": "A preview from projected balances; card amounts are estimates until the card's next statement is uploaded."}
+
+
+def get_month_breakdown(user, month=None, **kwargs):
+    """Analytics → "From your statements" for one month."""
+    from expenses.statement_breakdown import breakdown
+    ym = str(month)[:7] if month else None
+    b = breakdown(user, ym)
+    sections = [{"title": s["title"], "counted_as_spending": s["counted"], "total": s["total"], "note": s["note"],
+                 "groups": [{"name": g["name"], "total": g["total"], "count": g["count"]} for g in s["groups"]]}
+                for s in b["sections"]]
+    return {"ok": True, "month": b["month"], "months_available": b["months"][:24], "spent": b["spent"],
+            "income": b["income"], "left": b["left"], "left_bank_accounts": b["bank_out"],
+            "statements_only": b["statements_only"], "sections": sections,
+            "note": "From the uploaded statements. Card purchases aren't spending here: payments to the cards are "
+                    "(get_card_spending breaks the purchases down)."}
+
+
 def get_card_spending(user, months=6, **kwargs):
     from expenses.card_spending import analysis
     try:
@@ -1455,6 +1488,8 @@ TOOL_HANDLERS = {
     "remember": remember, "forget": forget,
     "search_transactions": search_transactions,
     "get_card_spending": get_card_spending,
+    "get_month_breakdown": get_month_breakdown,
+    "get_next_month_plan": get_next_month_plan,
     "get_accounts_overview": get_accounts_overview,
     "get_upcoming_payments": get_upcoming_payments,
     "get_financial_summary": get_financial_summary,
@@ -1905,6 +1940,29 @@ TOOL_SCHEMAS = [
                 "limit": {"type": "integer", "description": "How many transactions to list (default 40, max 100). Totals always cover all matches."},
             },
         },
+    },
+    {
+        "name": "get_next_month_plan",
+        "description": (
+            "Next month's Planner checklist as it will be (the Planner's 'Next month' view): every payment with its "
+            "amount and due day, card payments (at least $50 + interest below the next statement, the month's usage "
+            "target, leftover to the top card), totals (all payments, debt payments), planned income, left over, "
+            "and card usage at the start of the month vs after the payments against the target. Use for any "
+            "question about next month / January's payments or comparing next month with this month."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_month_breakdown",
+        "description": (
+            "One month from the uploaded statements, as on Analytics → Spending → 'From your statements': spent, "
+            "income and what's left, spending by category, card payments (counted), money sent abroad, interest & "
+            "fees, own transfers and money in (income by type, roommates, friends, not income), each with totals "
+            "and counts. Use for 'how did November go', 'where did my money go last month', or what Analytics shows."
+        ),
+        "input_schema": {"type": "object", "properties": {
+            "month": {"type": "string", "description": "YYYY-MM. Default: the newest month with statements."},
+        }},
     },
     {
         "name": "get_card_spending",

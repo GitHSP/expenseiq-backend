@@ -358,6 +358,7 @@ def preview_next_month(user, today=None):
         "income_total": income_total, "payments_total": payments_total,
         "left_over": income_total - payments_total,
         "extra_to": ", ".join(extra_to) if extra > 0 else "",
+        "extra": extra,
         "card_usage": _card_usage_after(user, year, month, balances, desired),
     }
 

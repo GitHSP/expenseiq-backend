@@ -705,3 +705,34 @@ class EncouragementTests(TestCase):
         brief = get_daily_brief(user)
         self.assertEqual(len(brief["thought_for_today"]), 2)
         self.assertIn("streak", brief["smoke_free"])
+
+
+class NextMonthPlanToolTests(TestCase):
+    def test_aurora_sees_next_months_plan(self):
+        from financial_planner.models import Debt, RecurringItem
+        from .tools import TOOL_HANDLERS
+        user = get_user_model().objects.create_user(email="nmp@example.test", username="nmp", password="x-Test-12345")
+        RecurringItem.objects.create(user=user, label="Pay", amount=3000, category="income", due_day=15)
+        RecurringItem.objects.create(user=user, label="Rent", amount=900, category="fixed_expense", due_day=1)
+        Debt.objects.create(user=user, name="Card", debt_type="credit_card", current_balance=500, credit_limit=1000,
+                            annual_interest_rate=20, minimum_payment=25, due_day=10)
+        r = TOOL_HANDLERS["get_next_month_plan"](user)
+        self.assertTrue(r["ok"])
+        labels = {p["label"] for p in r["payments"]}
+        self.assertIn("Rent", labels)
+        self.assertTrue(any(l.startswith("Card") for l in labels))
+        self.assertEqual(r["income_total"], "3000.00")
+        self.assertIsNotNone(r["debt_payments_total"])
+
+    def test_aurora_sees_the_analytics_breakdown(self):
+        from expenses.models import Account, Statement, StatementTransaction
+        from .tools import TOOL_HANDLERS
+        user = get_user_model().objects.create_user(email="mb@example.test", username="mb", password="x-Test-12345")
+        acct = Account.objects.create(user=user, name="Chq", kind="chequing")
+        st = Statement.objects.create(user=user, account=acct, filename="c.pdf", period_start="2026-11-01", period_end="2026-11-30")
+        StatementTransaction.objects.create(user=user, statement=st, account=acct, date="2026-11-04", description="GROCER",
+                                            title="Grocer", amount=-40, kind="skipped", category="Food & Dining")
+        r = TOOL_HANDLERS["get_month_breakdown"](user, month="2026-11")
+        self.assertEqual((r["month"], r["spent"]), ("2026-11", "40.00"))
+        spending = next(s for s in r["sections"] if s["title"] == "Spending by category")
+        self.assertEqual(spending["groups"][0], {"name": "Food & Dining", "total": "40.00", "count": 1})
