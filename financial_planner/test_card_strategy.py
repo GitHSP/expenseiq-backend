@@ -142,3 +142,49 @@ class NextMonthFromProjectedBalancesTests(TestCase):
         from .services import toggle_checklist_item
         toggle_checklist_item(item, adjust=False)
         self.assertEqual(self.cards()["Store Card"], Decimal("93"))
+
+
+class NextMonthMeetsItsTargetTests(TestCase):
+    """90% this month, 85% next: next month's payments bring the projected
+    balances under 85% of the limits, with every card at least $50 + interest."""
+
+    def setUp(self):
+        from expenses.models import Account, Statement
+        from .usage_plan import CardStrategy, set_targets
+        self.user = get_user_model().objects.create_user(email="t85@example.test", username="t85", password="x-Test-12345")
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=4000, category="income", due_day=15)
+        self.cards = []
+        for name, bal, limit, apr, stmt in (("Card A", 4700, 5000, 21, 4800), ("Card B", 2900, 3000, 20, 2950),
+                                             ("Card C", 1800, 2000, 25, 1850)):
+            d = Debt.objects.create(user=self.user, name=name, debt_type="credit_card", current_balance=bal,
+                                    credit_limit=limit, annual_interest_rate=apr, minimum_payment=40, due_day=10)
+            acct = Account.objects.create(user=self.user, name=name, kind="credit_card", debt=d)
+            Statement.objects.create(user=self.user, account=acct, filename=f"{name}.pdf", period_start=date(2026, 10, 15),
+                                     period_end=date(2026, 11, 14), new_balance=stmt, minimum_payment=40)
+            self.cards.append(d)
+        CardStrategy.objects.create(user=self.user, mode="usage")
+        first = month_start(timezone.localdate())
+        nxt = date(first.year + (first.month == 12), first.month % 12 + 1, 1)
+        set_targets(self.user, {first.strftime("%Y-%m"): 90, nxt.strftime("%Y-%m"): 85})
+
+    def test_next_month_gets_to_85(self):
+        from .services import preview_next_month, projected_balances
+        get_or_create_current_plan(self.user)
+        projected = projected_balances(self.user)
+        preview = preview_next_month(self.user)
+        paid = {}
+        for r in preview["payments"]:
+            name = r["label"].split(" payment")[0]
+            paid[name] = paid.get(name, Decimal("0")) + r["amount"]
+        after = sum(projected[c.id] - paid.get(c.name, Decimal("0")) for c in self.cards)
+        limits = sum(Decimal(c.credit_limit) for c in self.cards)
+        self.assertLessEqual(after, limits * Decimal("0.85"))
+        self.assertGreater(after, limits * Decimal("0.84"))            # not much more than needed
+        labels = {r["label"].split(" payment")[0]: r["label"] for r in preview["payments"]}
+        # The extra goes to the highest rate card (C); the others get $50 + interest below their next statement.
+        self.assertIn("under 85%", labels["Card C"])
+        usage = preview["card_usage"]
+        self.assertEqual(usage["target"], 85)
+        self.assertLessEqual(usage["after"], 85)
+        self.assertGreater(usage["before"], 85)
+        self.assertIn("expected: $50 below next statement", labels["Card A"])

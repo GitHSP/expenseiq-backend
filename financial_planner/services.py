@@ -336,7 +336,8 @@ def preview_next_month(user, today=None):
     year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
     # From the balances as they'll be next month, so this month's payments
     # aren't asked for again.
-    desired, top_debt = _desired_items(user, year, month, projected_balances(user, today))
+    balances = projected_balances(user, today)
+    desired, top_debt = _desired_items(user, year, month, balances)
     income, payments, extra, extra_to = [], [], Decimal("0.00"), []
     for (kind, *_), f in desired:
         if kind == "debt_extra":
@@ -357,7 +358,30 @@ def preview_next_month(user, today=None):
         "income_total": income_total, "payments_total": payments_total,
         "left_over": income_total - payments_total,
         "extra_to": ", ".join(extra_to) if extra > 0 else "",
+        "card_usage": _card_usage_after(user, year, month, balances, desired),
     }
+
+
+def _card_usage_after(user, year, month, balances, desired):
+    """The cards' share of their limits at the start of the month (projected)
+    and after the month's planned payments, next to that month's usage target."""
+    from .models import Debt
+    from .usage_plan import UsageTarget, get_strategy
+    cards = [c for c in Debt.objects.filter(user=user, debt_type="credit_card", is_active=True) if c.credit_limit]
+    limit = sum((c.credit_limit for c in cards), Decimal("0"))
+    if not limit:
+        return None
+    ids = {c.id for c in cards}
+    before = sum((balances.get(c.id, c.current_balance) for c in cards), Decimal("0"))
+    paid = sum((f["amount"] for _, f in desired
+                if f.get("linked_debt") is not None and f["linked_debt"].id in ids
+                and f["category"] in ("debt_min", "debt_extra")), Decimal("0"))
+    after = max(before - paid, Decimal("0"))
+    t = UsageTarget.objects.filter(user=user, month=date(year, month, 1)).first()
+    pct = lambda v: float((v / limit * 100).quantize(Decimal("0.1")))
+    return {"before": pct(before), "after": pct(after), "target": t.target if t else None,
+            "strategy": get_strategy(user), "balance_after": str(after.quantize(Decimal("0.01"))),
+            "limit": str(limit)}
 
 
 def _update_plan_totals(plan, desired):
