@@ -29,6 +29,7 @@ urlpatterns = [
     path('plans/<int:pk>/',           views.MonthlyPlanDetailView.as_view(),          name='fp-plan-detail'),
 
     # ── Investments ──
+    path('savings-overview/',               views.SavingsOverviewView.as_view(),      name='fp-savings-overview'),
     path('investments/',                    views.InvestmentListCreateView.as_view(), name='fp-investment-list'),
     path('investments/<int:pk>/',           views.InvestmentDetailView.as_view(),     name='fp-investment-detail'),
     path('investments/<int:pk>/payments/',  views.InvestmentPaymentView.as_view(),    name='fp-investment-payments'),

@@ -311,6 +311,17 @@ class GenerateChecklistView(APIView):
 # INVESTMENTS  (insurance, chits, RDs) and net worth
 # ─────────────────────────────────────────────
 
+class SavingsOverviewView(APIView):
+    """GET /api/fp/savings-overview/ — Planner → Savings: monthly contributions
+    (emergency fund, RDs, chits, premiums) and insurance as long-term goals."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .day_views import local_now
+        from .investments import savings_overview
+        return Response(savings_overview(request.user, local_now(request.user).date()))
+
+
 class InvestmentListCreateView(generics.ListCreateAPIView):
     serializer_class   = InvestmentSerializer
     permission_classes = [IsAuthenticated]

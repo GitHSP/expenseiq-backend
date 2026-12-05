@@ -299,3 +299,49 @@ def _chit(inv, today):
         "net_result": received - paid_total - still_to_pay,
         "worth": worth,
     }
+
+
+# ── Planner → Savings ──
+
+def savings_overview(user, today=None):
+    """What goes into savings each month (emergency fund, RDs, chits, insurance
+    premiums), as a monthly amount in each one's own currency, and the
+    insurance policies as long-term goals: worth now, paid in so far, when the
+    premiums stop and what they're expected to be worth at the end."""
+    from .models import EmergencyFund, Investment
+    today = today or date.today()
+    contributions, long_term = [], []
+    fund = EmergencyFund.objects.filter(user=user).first()
+    if fund and not fund.is_funded and fund.monthly_contribution > 0:
+        contributions.append({"name": "Emergency fund", "kind": "emergency", "provider": "", "currency": "CAD",
+                              "per_month": str(_money(fund.monthly_contribution)), "payment": str(_money(fund.monthly_contribution)),
+                              "frequency": "monthly", "ends": None})
+    for inv in Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"):
+        s = summarize(inv, today)
+        per_month, ends = None, None
+        if inv.kind == "insurance":
+            if s.get("payments_left") != 0:
+                per_month = Decimal(inv.payment) * PER_YEAR.get(inv.payment_frequency, 12) / 12
+            ends = s.get("premiums_end")
+            paid, total = Decimal(s["paid_so_far"]), (Decimal(s["total_premiums"]) if s.get("total_premiums") else None)
+            long_term.append({
+                "id": inv.id, "name": inv.name, "provider": inv.provider, "currency": inv.currency,
+                "value_now": s["value_now"], "value_basis": s["value_basis"], "surrender_value": s["surrender_value"],
+                "paid_so_far": s["paid_so_far"], "total_premiums": s.get("total_premiums"),
+                "premiums_end": ends, "maturity_date": s.get("maturity_date"), "months_left": s.get("months_left"),
+                "projected_maturity": s.get("projected_maturity"), "quoted_maturity": s.get("quoted_maturity"),
+                "paid_progress": float(min(paid / total, 1) * 100) if total else None,
+            })
+        elif inv.kind == "rd":
+            if not s.get("matured"):
+                per_month = Decimal(inv.payment)
+            ends = s.get("maturity_date")
+        elif inv.kind == "chit":
+            if s.get("payments_left"):
+                per_month = Decimal(s["per_month_estimate"])
+            ends = s.get("end_date")
+        if per_month:
+            contributions.append({"name": inv.name, "kind": inv.kind, "provider": inv.provider, "currency": inv.currency,
+                                  "per_month": str(_money(per_month)), "payment": str(_money(inv.payment)),
+                                  "frequency": inv.payment_frequency, "ends": ends})
+    return {"contributions": contributions, "long_term": long_term}

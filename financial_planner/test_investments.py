@@ -298,3 +298,30 @@ class InsuranceValidationTests(TestCase):
         self.assertEqual(post(paying_years=30, term_years=20), 400)
         self.assertEqual(post(yearly_cost="5000"), 400)
         self.assertEqual(post(yearly_cost="700", term_years=40), 201)
+
+
+class SavingsOverviewTests(TestCase):
+    def test_contributions_and_long_term_goals(self):
+        from .investments import savings_overview
+        from .models import EmergencyFund
+        user = make_user("sav@example.test")
+        EmergencyFund.objects.create(user=user, target_amount=Decimal("3000"), current_balance=Decimal("500"),
+                                     monthly_contribution=Decimal("100"))
+        Investment.objects.create(user=user, kind="insurance", name="UL Policy", provider="Insurer", currency="CAD",
+                                  start_date=date(2020, 3, 1), payment=Decimal("300"), payment_frequency="quarterly",
+                                  rate=Decimal("0"), paying_years=10, term_years=20)
+        Investment.objects.create(user=user, kind="rd", name="RD", currency="INR", start_date=date(2026, 1, 5),
+                                  payment=Decimal("7000"), payment_frequency="monthly", rate=Decimal("7"), months=24)
+        Investment.objects.create(user=user, kind="rd", name="Old RD", currency="INR", start_date=date(2020, 1, 5),
+                                  payment=Decimal("1000"), payment_frequency="monthly", rate=Decimal("7"), months=12)
+        o = savings_overview(user, today=date(2026, 12, 5))
+        per = {c["name"]: (c["currency"], c["per_month"]) for c in o["contributions"]}
+        self.assertEqual(per, {"Emergency fund": ("CAD", "100.00"), "UL Policy": ("CAD", "100.00"),
+                               "RD": ("INR", "7000.00")})                       # the matured RD is left out
+        self.assertEqual(len(o["long_term"]), 1)
+        goal = o["long_term"][0]
+        self.assertEqual((goal["name"], goal["premiums_end"], goal["maturity_date"]), ("UL Policy", "2030-03-01", "2040-03-01"))
+        self.assertAlmostEqual(goal["paid_progress"], 70.0)                     # 28 of 40 quarterly premiums
+        res = APIClient()
+        res.force_authenticate(user)
+        self.assertEqual(res.get("/api/fp/savings-overview/").status_code, 200)
