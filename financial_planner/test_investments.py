@@ -381,17 +381,32 @@ class SavingsOverviewTests(TestCase):
                                          deposit_where="chit_company", deposit_amount=Decimal("80000"),
                                          deposit_rate=Decimal("7.3"), deposit_start=date(2026, 3, 10))
         InvestmentPayment.objects.create(investment=chit, date=date(2026, 1, 10), amount=Decimal("4500"))
+        Investment.objects.create(user=user, kind="fd", name="FD", currency="INR", start_date=date(2026, 1, 1),
+                                  payment=Decimal("50000"), rate=Decimal("6"), months=36, interest_payout="quarterly")
         w = savings_worth(user, today=date(2026, 12, 5))
         self.assertEqual(w["years"], [1, 5, 10, 20])
         by = {i["name"]: i for i in w["items"]}
-        bank = by["Bank accounts"]
-        self.assertEqual((bank["now"], bank["at"]["20"]), ("1200.00", "1200.00"))     # overdrawn one and the card: out
+        self.assertNotIn("Bank accounts", by)                                         # bank balances and debts: out
         rd = by["RD"]
         self.assertGreater(Decimal(rd["at"]["1"]), Decimal(rd["now"]))
-        self.assertEqual(rd["at"]["5"], rd["at"]["20"])                                 # held once it matures
-        self.assertEqual((rd["return_pct"], bank["return_pct"]), ("7.0", None))
+        # Matured in Jan 2028, then reinvested at its own 7%.
+        self.assertAlmostEqual(float(rd["at"]["20"]) / float(rd["at"]["5"]), 1.07 ** ((date(2046, 12, 5) - date(2031, 12, 5)).days / 365), places=4)
+        self.assertEqual(rd["return_pct"], "7.0")
         c = by["Chit"]
         self.assertIsNotNone(c["return_pct"])
         # Paid out by the end: the deposit with all its interest.
         interest_end = Decimal("80000") * Decimal("0.073") * Decimal((date(2027, 8, 10) - date(2026, 3, 10)).days) / 365
-        self.assertEqual(Decimal(c["at"]["1"]), (Decimal("80000") + interest_end).quantize(Decimal("0.01")))
+        paid_out = Decimal("80000") + interest_end
+        # ...then that payout reinvested at the deposit's 7.3% from Aug 10, 2027.
+        again = paid_out * Decimal("1.073") ** (Decimal((date(2027, 12, 5) - date(2027, 8, 10)).days) / 365)
+        self.assertEqual(Decimal(c["at"]["1"]), again.quantize(Decimal("0.01")))
+        self.assertIn("deposit auto-renewed at 7.3%", c["note"])
+        # Keep saving: a new chit after this one adds to it; the RD renewed with the same deposit too.
+        self.assertGreater(Decimal(c["at_saving"]["20"]), Decimal(c["at"]["20"]))
+        self.assertGreater(Decimal(c["at_saving"]["1"]), Decimal(c["at"]["1"]))                 # ended Aug 2027, new one by Dec
+        self.assertGreater(Decimal(rd["at_saving"]["20"]), Decimal(rd["at"]["20"]))
+        # An FD that pays its interest out: the interest goes back in.
+        fd = by["FD"]
+        self.assertAlmostEqual(float(fd["at"]["20"]), 50000 * 1.06 ** ((date(2046, 12, 5) - date(2026, 12, 5)).days / 365), places=0)
+        self.assertIn("interest reinvested", fd["note"])
+        self.assertIsNone(fd["at_saving"])

@@ -515,41 +515,68 @@ def _insurance_worth_at(inv, plan, when):
     return Decimal(str(best["surrender"]))
 
 
+def _reinvested(value, ended, when, rate):
+    """Money paid out on `ended`, put back to work at `rate` % a year (held
+    as is without a rate) until `when`."""
+    if value is None or not rate or when <= ended:
+        return value
+    return value * (1 + rate / 100) ** (Decimal((when - ended).days) / 365)
+
+
+def _keep_paying(per_month, first, when, rate):
+    """`per_month` paid in every month from `first` until `when`, each growing
+    at `rate` % a year: what it adds up to on `when`."""
+    total, d, k = Decimal(0), first, 0
+    while d < when:
+        total += per_month * (1 + Decimal(rate or 0) / 100) ** (Decimal((when - d).days) / 365)
+        k += 1
+        d = add_months(first, k)
+    return total
+
+
 def savings_worth(user, today=None):
-    """Everything the user owns, debts left out: bank balances from the latest
-    statements and each active investment, worth now and in 1, 5, 10 and 20
-    years. Amounts stay in each item's currency."""
-    from expenses.models import Account, Statement
+    """What the user's savings and investments are worth (bank balances and
+    debts left out), now and in 1, 5, 10 and 20 years.
+
+    "at": as planned: payments already committed (an RD's deposits, a chit's
+    instalments, premiums) until each ends, and everything earned reinvested:
+    a KSFE deposit renews itself when its chit ends, a maturing deposit goes
+    back at the same rate, an FD's paid-out interest goes back in.
+    "at_saving": the same, and the user keeps saving the same each month after
+    an RD or chit ends (a new RD, a new chit). Amounts stay in each item's
+    currency."""
     from .models import Investment
     from .policy_plan import build_plan
     today = today or date.today()
     whens = {str(y): add_months(today, 12 * y) for y in WORTH_YEARS}
+    invs = list(Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"))
+    # A chit without its own deposit rate: its payout goes where the others' do.
+    ksfe_rate = next((Decimal(i.deposit_rate) for i in invs if i.kind == "chit" and i.deposit_rate), None)
     items = []
 
-    banks, latest, n = Decimal(0), None, 0
-    for acc in Account.objects.filter(user=user, kind__in=("chequing", "savings"), closed=False):
-        st = Statement.objects.filter(account=acc, new_balance__isnull=False).order_by("-period_end").first()
-        if st:
-            banks += max(st.new_balance, Decimal(0))       # an overdrawn account is a debt: left out
-            latest = max(latest, st.period_end) if latest else st.period_end
-            n += 1
-    if n:
-        items.append({"name": "Bank accounts", "kind": "bank", "currency": "CAD", "now": str(_money(banks)),
-                      "at": {k: str(_money(banks)) for k in whens},
-                      "note": f"{n} account{'s' if n != 1 else ''}, as of {latest:%b} {latest.day}; kept as they are",
-                      "return_pct": None, "return_basis": ""})
-
-    for inv in Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"):
+    for inv in invs:
         s = summarize(inv, today)
         now = Decimal(s["worth"] or 0)
-        at, note = {}, ""
+        at, note, saving = {}, "", None
         # The return a year: what it has earned (policies, from their statements),
         # what it's expected to earn (chits), or its own rate (deposits).
         ret, basis = None, ""
         if inv.kind == "chit":
             ret, basis = s.get("yearly_return"), "expected over the whole chit"
             at = {k: _chit_worth_at(inv, s, w, today) for k, w in whens.items()}
-            note = f"paid out {date.fromisoformat(s['end_date']):%b %Y}" if s.get("end_date") else ""
+            if s.get("end_date"):
+                end = date.fromisoformat(s["end_date"])
+                own = Decimal(inv.deposit_rate) if inv.prized and inv.deposit_rate else None
+                again = own or ksfe_rate
+                at = {k: _reinvested(v, end, whens[k], again) for k, v in at.items()}
+                note = f"paid out {end:%b %Y}" + (
+                    f", deposit auto-renewed at {again.normalize()}%" if own else
+                    f", then in a KSFE deposit at {again.normalize()}%" if again else ", then held")
+                # Keep saving: a new chit after this one, the same each month, earning what this one does.
+                grow = Decimal(s["yearly_return"]) if s.get("yearly_return") is not None else (again or 0)
+                first = add_months(end, 1)
+                saving = {k: at[k] + _keep_paying(Decimal(inv.payment), first, w, max(grow, Decimal(0)))
+                          for k, w in whens.items()}
         elif inv.kind == "insurance":
             plan = build_plan(inv, today) if (inv.plan or {}).get("coi") else None
             if plan:
@@ -563,12 +590,28 @@ def savings_worth(user, today=None):
                 at = {k: Decimal(summarize(inv, w)["worth"] or 0) for k, w in whens.items()}
                 note = f"at {inv.rate.normalize()}% a year"
                 ret, basis = f"{inv.rate:.1f}", "the fund's expected growth, before the cover"
-        else:                                          # RD, FD: their own growth, held once matured
-            at = {k: Decimal(summarize(inv, w)["worth"] or 0) for k, w in whens.items()}
-            if s.get("maturity_date"):
-                note = f"matures {date.fromisoformat(s['maturity_date']):%b %Y}"
+        else:                                          # RD, FD
+            rate = Decimal(inv.rate)
             ret, basis = f"{inv.rate:.1f}", "its interest rate"
+            if inv.kind == "fd" and inv.interest_payout:
+                # Paid-out interest goes back in: the FD grows as if it compounded.
+                at = {k: _reinvested(now, today, w, rate) for k, w in whens.items()}
+                note = f"interest reinvested at {inv.rate.normalize()}%"
+            else:
+                at = {k: Decimal(summarize(inv, w)["worth"] or 0) for k, w in whens.items()}
+            if s.get("maturity_date"):
+                end = date.fromisoformat(s["maturity_date"])
+                if not (inv.kind == "fd" and inv.interest_payout):
+                    at = {k: _reinvested(v, end, whens[k], rate) for k, v in at.items()}
+                note = (f"interest reinvested at {inv.rate.normalize()}%; matures {end:%b %Y}, then renewed"
+                        if inv.kind == "fd" and inv.interest_payout
+                        else f"matures {end:%b %Y}, then reinvested at {inv.rate.normalize()}%")
+                if inv.kind == "rd":
+                    # Keep saving: a new RD with the same deposit each month after this one matures.
+                    per_month = Decimal(inv.payment) * PER_YEAR.get(inv.payment_frequency, 12) / 12                         if inv.payment_frequency not in STEP_DAYS else Decimal(inv.payment) * 365 / STEP_DAYS[inv.payment_frequency] / 12
+                    saving = {k: at[k] + _keep_paying(per_month, end, w, rate) for k, w in whens.items()}
+        money = lambda d: {k: None if v is None else str(_money(v)) for k, v in d.items()}
         items.append({"name": inv.name, "kind": inv.kind, "currency": inv.currency, "now": str(_money(now)),
-                      "at": {k: None if v is None else str(_money(v)) for k, v in at.items()}, "note": note,
+                      "at": money(at), "at_saving": money(saving) if saving else None, "note": note,
                       "return_pct": ret, "return_basis": basis})
     return {"years": list(WORTH_YEARS), "dates": {k: w.isoformat() for k, w in whens.items()}, "items": items}
