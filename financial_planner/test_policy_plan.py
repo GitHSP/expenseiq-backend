@@ -41,6 +41,32 @@ class PolicyPlanTests(TestCase):
         self.assertEqual(r["total_to_pay"]["amount"], 50 * 12 * 30)
         self.assertEqual(r["years"][0]["return_pct"], 10.0)           # 20 on an average of ~200
 
+    def test_last_statement_taken_apart_and_the_cover_rates_ahead(self):
+        r = build_plan(policy(), today=date(2022, 3, 15))
+        s = r["last_statement"]
+        # 600 in; charges 200 are the 60 fee plus 140 of cover; 12 tax; 388 left to invest.
+        self.assertEqual((s["premiums"], s["policy_fee"], s["cover"], s["tax"], s["invested"]), (600, 60, 140, 12, 388))
+        self.assertEqual((s["growth"], s["fund_up"], s["return_pct"]), (20, 400.5, 10.0))
+        self.assertEqual(s["per_month"]["invested"], 32.33)
+        rates = r["cover_rates"]
+        self.assertEqual((rates[0]["age"], rates[0]["rate"], rates[0]["per_month"]), (31, 1.15, 9.54))   # on 99,599.50 at risk
+        self.assertEqual([x["age"] for x in rates[1:4]], [35, 40, 45])
+        self.assertIsNotNone(r["this_month"])
+
+    def test_since_start_adds_up_and_estimates_a_year_without_a_statement(self):
+        plan = {**PLAN, "values": [{"date": "2022-12-31", "fund": 900}],
+                "years": [{"from": "2021-01-01", "to": "2021-12-31", "premiums": 600, "charges": None, "tax": None,
+                           "growth": None, "fund_start": 0, "fund_end": 400.5},
+                          *[{**PLAN["years"][0], "from": "2022-01-01", "to": "2022-12-31", "fund_start": 400.5, "fund_end": 900,
+                             "charges": 200, "tax": 12, "growth": 111.5}]]}
+        s = build_plan(policy(plan), today=date(2023, 2, 1))["since_start"]
+        self.assertEqual((s["premiums"], s["tax"], s["policy_fee"]), (1200, 24, 120))   # 2% tax, 5 a month fee
+        self.assertEqual(s["estimated_years"], ["2021-01-01"])
+        # Everything balances to the fund.
+        self.assertAlmostEqual(s["premiums"] - s["tax"] - s["policy_fee"] - s["cover"] + s["growth"], 900, places=1)
+        self.assertEqual(s["gain"], -300)
+        self.assertLess(s["yearly_return"], 0)
+
     def test_projection_grows_more_at_higher_returns_and_can_run_out(self):
         r = build_plan(policy(), today=date(2022, 3, 15))
         low, high = r["projections"]

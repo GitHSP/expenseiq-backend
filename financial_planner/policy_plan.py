@@ -218,7 +218,51 @@ def build_plan(inv, today=None):
         cost_by_age.append({"age": a, "yearly": round(12 * (plan["monthly_fee"] + _coi_month(plan, py, a, plan["face"])
                                                             + _riders(plan, a)), 2)})
 
+    # The last yearly statement, taken apart: what went in, what the cover,
+    # the fee and the tax took, and what the fund earned.
+    last_statement = None
+    done = [y for y in years if y["charges"] is not None and y["premiums"] is not None]
+    if done:
+        y = done[-1]
+        fee = round(plan["monthly_fee"] * 12, 2)
+        tax = y["tax"] or 0.0
+        start_v, end_v = y["fund_start"] or 0.0, y["fund_end"]
+        last_statement = {
+            "from": y["from"], "to": y["to"], "premiums": y["premiums"], "tax": tax,
+            "policy_fee": min(fee, y["charges"]), "cover": round(max(y["charges"] - fee, 0), 2),
+            "charges": y["charges"], "invested": round(y["premiums"] - tax - y["charges"], 2),
+            "growth": y["growth"], "return_pct": y["return_pct"],
+            "fund_start": start_v, "fund_end": end_v,
+            "fund_up": round(end_v - start_v, 2) if end_v is not None else None,
+            "per_month": {k: round(v / 12, 2) for k, v in (("premium", y["premiums"]), ("tax", tax),
+                                                             ("cover", max(y["charges"] - fee, 0)), ("policy_fee", min(fee, y["charges"])),
+                                                             ("invested", y["premiums"] - tax - y["charges"]))},
+        }
+
+    # How the cover's cost rises: the guaranteed rate per $1,000 a year now and
+    # at every fifth birthday to 90, and roughly what that is a month on
+    # today's amount at risk (a bigger fund lowers it).
+    cover_rates = []
+    c = plan["coi"]
+    if c["unit"] == "yearly_per_1000":
+        fund_now = last["fund"] if last else 0.0
+        at_risk = plan["face"] if plan.get("death_benefit") == "plus_fund" else plan["face"] - fund_now
+        for age in range(age_now, 91):
+            if age != age_now and age % 5:
+                continue
+            py = age - plan["issue_age"] + 1
+            i = (py if c["by"] == "policy_year" else age) - c["start"]
+            if not 0 <= i < len(c["rates"]):
+                continue
+            rate = c["rates"][i]
+            cover_rates.append({"age": age, "from": add_months(start, (py - 1) * 12).isoformat(), "rate": rate,
+                                "per_month": round(rate * max(at_risk, 0) / 1000 / 12, 2)})
+
     return {
+        "since_start": _since_start(plan, start, last, months_by_then),
+        "last_statement": last_statement,
+        "this_month": invested_now(inv, today),
+        "cover_rates": cover_rates,
         "issue_age": plan["issue_age"],
         "start": start.isoformat(),
         "age_now": age_now,
@@ -245,6 +289,57 @@ def build_plan(inv, today=None):
         "death_benefit": plan.get("death_benefit", "level"),
         "illustration": plan.get("illustration"),
         "note": plan["note"],
+    }
+
+
+def _since_start(plan, start, last, months_by_then):
+    """Everything from the first premium to the last statement: premiums,
+    tax, policy fee, cost of insurance, growth, and the return. A year with
+    no yearly statement has its tax and fee from the contract, its cover cost
+    estimated from the contract's rates, and its growth whatever balances the
+    fund (marked estimated)."""
+    if not last or not plan["years"]:
+        return None
+    tot = {"premiums": 0.0, "tax": 0.0, "policy_fee": 0.0, "cover": 0.0, "growth": 0.0}
+    estimated = []
+    for y in plan["years"]:
+        if y["premiums"] is None or y["fund_end"] is None:
+            return None
+        f, t = date.fromisoformat(y["from"]), date.fromisoformat(y["to"])
+        months = months_between(f, t) + 1
+        fee = plan["monthly_fee"] * months
+        tax = y["tax"] if y["tax"] is not None else y["premiums"] * plan["premium_tax"]
+        if y["charges"] is not None:
+            cover = y["charges"] - fee
+        else:
+            m0 = months_between(start, f)
+            cover = 0.0
+            for k in range(months):
+                fund = (y["fund_start"] or 0) + ((y["fund_end"] - (y["fund_start"] or 0)) * (k + 0.5) / months)
+                at_risk = plan["face"] if plan.get("death_benefit") == "plus_fund" else plan["face"] - fund
+                cover += _coi_month(plan, (m0 + k) // 12 + 1, plan["issue_age"] + (m0 + k) // 12, at_risk)
+            estimated.append(y["from"])
+        growth = y["growth"] if y["growth"] is not None else \
+            y["fund_end"] - (y["fund_start"] or 0) - y["premiums"] + tax + fee + cover
+        for k, v in (("premiums", y["premiums"]), ("tax", tax), ("policy_fee", fee), ("cover", cover), ("growth", growth)):
+            tot[k] += v
+    tot = {k: round(v, 2) for k, v in tot.items()}
+    invested = round(tot["premiums"] - tot["tax"] - tot["policy_fee"] - tot["cover"], 2)
+
+    # The yearly return on the premiums: each premium on its date, the fund back on the statement date.
+    from decimal import Decimal
+    from .investments import _xirr
+    flows = [(add_months(start, k), Decimal(str(-plan["premium"]))) for k in range(months_by_then)
+             if _paying(plan, plan["issue_age"] + k // 12)]
+    flows.append((date.fromisoformat(last["date"]), Decimal(str(last["fund"]))))
+    yearly = _xirr(flows)
+    return {
+        **tot, "invested": invested, "fund": last["fund"], "fund_date": last["date"],
+        "gain": round(last["fund"] - tot["premiums"], 2),
+        "gain_pct": round((last["fund"] - tot["premiums"]) / tot["premiums"] * 100, 1) if tot["premiums"] else None,
+        "growth_pct": round(tot["growth"] / invested * 100, 1) if invested > 0 else None,
+        "yearly_return": None if yearly is None else round(yearly * 100, 1),
+        "estimated_years": estimated,
     }
 
 
