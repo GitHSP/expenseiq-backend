@@ -389,7 +389,9 @@ class SavingsOverviewTests(TestCase):
         rd = by["RD"]
         self.assertGreater(Decimal(rd["at"]["1"]), Decimal(rd["now"]))
         self.assertEqual(rd["at"]["5"], rd["at"]["20"])                                 # held once it matures
+        self.assertEqual((rd["return_pct"], bank["return_pct"]), ("7.0", None))
         c = by["Chit"]
+        self.assertIsNotNone(c["return_pct"])
         # Paid out by the end: the deposit with all its interest.
         interest_end = Decimal("80000") * Decimal("0.073") * Decimal((date(2027, 8, 10) - date(2026, 3, 10)).days) / 365
         self.assertEqual(Decimal(c["at"]["1"]), (Decimal("80000") + interest_end).quantize(Decimal("0.01")))

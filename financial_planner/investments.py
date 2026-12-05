@@ -536,13 +536,18 @@ def savings_worth(user, today=None):
     if n:
         items.append({"name": "Bank accounts", "kind": "bank", "currency": "CAD", "now": str(_money(banks)),
                       "at": {k: str(_money(banks)) for k in whens},
-                      "note": f"{n} account{'s' if n != 1 else ''}, as of {latest:%b} {latest.day}; kept as they are"})
+                      "note": f"{n} account{'s' if n != 1 else ''}, as of {latest:%b} {latest.day}; kept as they are",
+                      "return_pct": None, "return_basis": ""})
 
     for inv in Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"):
         s = summarize(inv, today)
         now = Decimal(s["worth"] or 0)
         at, note = {}, ""
+        # The return a year: what it has earned (policies, from their statements),
+        # what it's expected to earn (chits), or its own rate (deposits).
+        ret, basis = None, ""
         if inv.kind == "chit":
+            ret, basis = s.get("yearly_return"), "expected over the whole chit"
             at = {k: _chit_worth_at(inv, s, w, today) for k, w in whens.items()}
             note = f"paid out {date.fromisoformat(s['end_date']):%b %Y}" if s.get("end_date") else ""
         elif inv.kind == "insurance":
@@ -551,13 +556,19 @@ def savings_worth(user, today=None):
                 at = {k: _insurance_worth_at(inv, plan, w) for k, w in whens.items()}
                 mid = plan["projections"][len(plan["projections"]) // 2]["rate"]
                 note = f"if cancelled then, at {mid}% a year"
+                since = plan.get("since_start")
+                if since and since.get("yearly_return") is not None:
+                    ret, basis = f"{since['yearly_return']:.1f}", "so far on the premiums, after the cover, fees and tax"
             else:
                 at = {k: Decimal(summarize(inv, w)["worth"] or 0) for k, w in whens.items()}
                 note = f"at {inv.rate.normalize()}% a year"
+                ret, basis = f"{inv.rate:.1f}", "the fund's expected growth, before the cover"
         else:                                          # RD, FD: their own growth, held once matured
             at = {k: Decimal(summarize(inv, w)["worth"] or 0) for k, w in whens.items()}
             if s.get("maturity_date"):
                 note = f"matures {date.fromisoformat(s['maturity_date']):%b %Y}"
+            ret, basis = f"{inv.rate:.1f}", "its interest rate"
         items.append({"name": inv.name, "kind": inv.kind, "currency": inv.currency, "now": str(_money(now)),
-                      "at": {k: None if v is None else str(_money(v)) for k, v in at.items()}, "note": note})
+                      "at": {k: None if v is None else str(_money(v)) for k, v in at.items()}, "note": note,
+                      "return_pct": ret, "return_basis": basis})
     return {"years": list(WORTH_YEARS), "dates": {k: w.isoformat() for k, w in whens.items()}, "items": items}

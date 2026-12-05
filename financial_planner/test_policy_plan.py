@@ -1,3 +1,4 @@
+from decimal import Decimal
 from datetime import date
 from types import SimpleNamespace
 
@@ -138,3 +139,32 @@ class PolicyPlanApiTests(TestCase):
         cost = 5 + 2 + 1.15 * (100000 - 400.5) / 12000
         self.assertEqual((s["premium"], s["tax"], s["cost"]), (50, 1.0, round(cost, 2)))
         self.assertEqual(s["invested"], round(50 - 1.0 - cost, 2))
+
+
+class EstimateFromBankTests(TestCase):
+    def test_no_statement_yet_estimates_the_fund_from_the_premiums_the_bank_shows(self):
+        from expenses.models import Account, Statement, StatementTransaction
+        user = get_user_model().objects.create_user(email="est@example.test", username="est", password="x-Test-12345")
+        plan = validate_plan({**PLAN, "values": [], "years": [], "riders": [], "surrender": [500]})
+        inv = Investment.objects.create(user=user, kind="insurance", name="UL", provider="Acme Life", currency="CAD",
+                                        start_date=date(2026, 9, 1), payment=50, plan=plan)
+        chq = Account.objects.create(user=user, name="Chq", kind="chequing")
+        st = Statement.objects.create(user=user, account=chq, filename="c.pdf", period_start=date(2026, 9, 1),
+                                      period_end=date(2026, 10, 31))
+        for d, desc, amt in ((date(2026, 9, 1), "ACME LIFE INS PREMIUM", "-50.00"),
+                             (date(2026, 10, 1), "ACME LIFE INS PREMIUM", "-50.00"),
+                             (date(2026, 10, 3), "ACME GROCERY", "-12.00")):        # not a premium
+            StatementTransaction.objects.create(user=user, statement=st, account=chq, date=d, description=desc,
+                                                title=desc.title(), amount=Decimal(amt), kind="skipped")
+        r = build_plan(Investment.objects.get(pk=inv.pk), today=date(2026, 11, 15))
+        e = r["estimate"]
+        self.assertEqual((e["premiums_found"], e["from_bank"], e["paid"]), (2, True, 100.0))
+        # Two premiums less 2% tax, less three months of fee and cover (Nov is due but not paid yet).
+        self.assertGreater(e["fund"], 0)
+        self.assertLess(e["fund"], 2 * 49)
+        self.assertEqual(e["surrender_value"], 0)                              # the 500 surrender charge
+        self.assertIsNone(r["today"]["fund"])
+        # Once a statement is in, it's used instead.
+        inv.plan = validate_plan({**plan, "values": [{"date": "2026-10-31", "fund": 70}]})
+        inv.save()
+        self.assertIsNone(build_plan(Investment.objects.get(pk=inv.pk), today=date(2026, 11, 15))["estimate"])

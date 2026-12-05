@@ -16,7 +16,8 @@ build_plan works out:
   insurance_cost- what the cover costs a year at different ages
 """
 import math
-from datetime import date
+import re
+from datetime import date, timedelta
 
 from .investments import add_months, months_between
 
@@ -166,6 +167,57 @@ def project(plan, start, from_date, fund, paid, rate):
     return points, lapse_age
 
 
+GENERIC = {"life", "insurance", "assurance", "policy", "plan", "company", "financial", "canada", "the", "inc", "ltd",
+           "universal", "term", "whole", "premium", "main"}
+
+
+def premiums_from_bank(inv):
+    """The policy's premiums as they left the user's bank accounts: debits
+    since it started, naming the insurer (or the policy), for about the
+    premium (within 2%), oldest first."""
+    from django.db.models import Q
+    from expenses.models import StatementTransaction
+    user = getattr(inv, "user", None)
+    if user is None or not getattr(inv, "payment", None):
+        return []
+    words = {w for w in re.findall(r"[A-Za-z]{4,}", f"{inv.provider or ''} {inv.name or ''}") if w.lower() not in GENERIC}
+    if not words:
+        return []
+    q = Q()
+    for w in words:
+        q |= Q(description__icontains=w) | Q(title__icontains=w)
+    pay = float(inv.payment)
+    rows = (StatementTransaction.objects.filter(user=user, amount__lt=0, date__gte=inv.start_date - timedelta(days=7))
+            .exclude(account__kind="credit_card").filter(q).order_by("date", "id"))
+    found, seen = [], set()
+    for tx in rows:
+        amt = -float(tx.amount)
+        if abs(amt - pay) > pay * 0.02:
+            continue
+        key = (tx.date, round(amt, 2))
+        if key in seen:                       # the same payment on two overlapping statements
+            continue
+        seen.add(key)
+        found.append({"date": tx.date.isoformat(), "amount": round(amt, 2)})
+    return found
+
+
+def estimate_fund(plan, start, today, paid_count, rate):
+    """The fund today with no statement yet: each premium paid, less the
+    premium tax and the month's cover, fee and riders, growing at `rate`."""
+    g = ((1 + rate / 100) * (1 + plan["bonus"] / 100)) ** (1 / 12) - 1
+    fund = 0.0
+    months = months_between(start, today) + 1 if today >= start else 0
+    for m in range(months):
+        policy_year, age = m // 12 + 1, plan["issue_age"] + m // 12
+        if m < paid_count:
+            fund += plan["premium"] * (1 - plan["premium_tax"])
+        at_risk = plan["face"] if plan.get("death_benefit") == "plus_fund" else plan["face"] - fund
+        fund -= plan["monthly_fee"] + _coi_month(plan, policy_year, age, at_risk) + _riders(plan, age)
+        fund = max(fund, 0.0) * (1 + g)
+    return round(fund, 2)
+
+
 def build_plan(inv, today=None):
     plan = inv.plan or {}
     if not plan.get("coi"):
@@ -185,6 +237,18 @@ def build_plan(inv, today=None):
     else:
         from_date, fund, months_by_then = start.isoformat(), 0.0, 0
     paid_by_then = plan["premium"] * sum(1 for k in range(months_by_then) if _paying(plan, plan["issue_age"] + k // 12))
+
+    # No statement yet: the fund estimated from the premiums the bank shows
+    # paid (or those due, if none are found), until a statement replaces it.
+    estimate = None
+    if not last:
+        bank = premiums_from_bank(inv)
+        paid_count = len(bank) if bank else months_in
+        mid = plan["rates"][len(plan["rates"]) // 2]
+        estimate = {"fund": estimate_fund(plan, start, today, paid_count, mid), "rate": mid,
+                    "premiums_found": len(bank), "from_bank": bool(bank),
+                    "paid": round(sum(p["amount"] for p in bank), 2) if bank else round(paid_now, 2),
+                    "last_paid": bank[-1]["date"] if bank else None}
 
     policy_year_now = months_between(start, today) // 12 + 1
     charge = surrender_charge(plan, policy_year_now)
@@ -267,6 +331,9 @@ def build_plan(inv, today=None):
         "start": start.isoformat(),
         "age_now": age_now,
         "policy_year": policy_year_now,
+        "estimate": None if estimate is None else {
+            **estimate, "surrender_value": round(max(estimate["fund"] - charge, 0), 2),
+            "gain": round(estimate["fund"] - estimate["paid"], 2)},
         "today": {
             "paid": round(paid_now, 2),
             "fund": last["fund"] if last else None,
