@@ -104,3 +104,11 @@ class PolicyPlanApiTests(TestCase):
         r = self.client.patch(f"/api/fp/investments/{self.inv.id}/", {"plan": {}}, format="json")
         self.assertEqual(r.status_code, 200)
         self.assertNotIn("plan", r.data["summary"])
+
+    def test_invested_now_takes_off_tax_and_the_cover(self):
+        from .policy_plan import invested_now
+        # Mar 2022: policy year 2, age 31. Tax 1.00; fee 5 + rider 2 + 1.15/1000/12 on (100,000 - 400.50).
+        s = invested_now(policy(), today=date(2022, 3, 15))
+        cost = 5 + 2 + 1.15 * (100000 - 400.5) / 12000
+        self.assertEqual((s["premium"], s["tax"], s["cost"]), (50, 1.0, round(cost, 2)))
+        self.assertEqual(s["invested"], round(50 - 1.0 - cost, 2))

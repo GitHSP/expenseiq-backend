@@ -246,3 +246,25 @@ def build_plan(inv, today=None):
         "illustration": plan.get("illustration"),
         "note": plan["note"],
     }
+
+
+def invested_now(inv, today=None):
+    """This month's premium split: what the premium tax and the cover (cost of
+    insurance, policy fee, riders) take, and what's left going into the fund.
+    None without the policy's own plan."""
+    plan = inv.plan or {}
+    if not plan.get("coi"):
+        return None
+    today = today or date.today()
+    if today < inv.start_date:
+        return None
+    m = months_between(inv.start_date, today)
+    policy_year, age = m // 12 + 1, plan["issue_age"] + m // 12
+    if not _paying(plan, age):
+        return {"premium": 0.0, "tax": 0.0, "cost": 0.0, "invested": 0.0}
+    fund = plan["values"][-1]["fund"] if plan.get("values") else 0.0
+    at_risk = plan["face"] if plan.get("death_benefit") == "plus_fund" else plan["face"] - fund
+    cost = plan["monthly_fee"] + _coi_month(plan, policy_year, age, at_risk) + _riders(plan, age)
+    tax = plan["premium"] * plan["premium_tax"]
+    return {"premium": round(plan["premium"], 2), "tax": round(tax, 2), "cost": round(cost, 2),
+            "invested": round(max(plan["premium"] - tax - cost, 0), 2)}

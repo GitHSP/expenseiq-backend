@@ -303,14 +303,42 @@ def _chit(inv, today):
 
 # ── Planner → Savings ──
 
+def _insurance_split(inv, s, today):
+    """(premium a month, going into the fund a month, cost a month, source)."""
+    from .policy_plan import invested_now
+    premium = Decimal(inv.payment) * PER_YEAR.get(inv.payment_frequency, 12) / 12
+    split = invested_now(inv, today)
+    if split is not None:
+        return (Decimal(str(split["premium"])), Decimal(str(split["invested"])),
+                Decimal(str(split["cost"])) + Decimal(str(split["tax"])), "policy plan")
+    if s.get("monthly_split"):
+        ms = s["monthly_split"]
+        return Decimal(ms["premium"]), Decimal(ms["invested"]), Decimal(ms["cost"]), "yearly statement"
+    return premium, premium, None, None
+
+
+def _monthly_income(user, today):
+    """Expected income this month (the Planner's), in CAD."""
+    from .models import MonthlyPlan, RecurringItem
+    plan = MonthlyPlan.objects.filter(user=user, year=today.year, month=today.month).first()
+    if plan and plan.total_income:
+        return Decimal(plan.total_income)
+    per = {"weekly": Decimal(52) / 12, "biweekly": Decimal(26) / 12, "monthly": 1, "quarterly": Decimal(1) / 3,
+           "yearly": Decimal(1) / 12}
+    return sum((r.amount * Decimal(per.get(r.frequency, 1)) for r in
+                RecurringItem.objects.filter(user=user, category="income", is_active=True)), Decimal(0))
+
+
 def savings_overview(user, today=None):
-    """What goes into savings each month (emergency fund, RDs, chits, insurance
-    premiums), as a monthly amount in each one's own currency, and the
-    insurance policies as long-term goals: worth now, paid in so far, when the
-    premiums stop and what they're expected to be worth at the end."""
+    """What goes into savings each month, in each one's own currency: the
+    emergency fund, RDs and chits in full, and for insurance only the part of
+    the premium that goes into the fund (not the cover's cost). Then the RDs
+    and chits in detail (paid in, interest, a prized chit's deposit and
+    profit), the insurance policies as long-term goals, and the month's income
+    to show the share saved."""
     from .models import EmergencyFund, Investment
     today = today or date.today()
-    contributions, long_term = [], []
+    contributions, savings, long_term = [], [], []
     fund = EmergencyFund.objects.filter(user=user).first()
     if fund and not fund.is_funded and fund.monthly_contribution > 0:
         contributions.append({"name": "Emergency fund", "kind": "emergency", "provider": "", "currency": "CAD",
@@ -318,11 +346,14 @@ def savings_overview(user, today=None):
                               "frequency": "monthly", "ends": None})
     for inv in Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"):
         s = summarize(inv, today)
-        per_month, ends = None, None
+        per_month, ends, extra = None, None, {}
         if inv.kind == "insurance":
-            if s.get("payments_left") != 0:
-                per_month = Decimal(inv.payment) * PER_YEAR.get(inv.payment_frequency, 12) / 12
             ends = s.get("premiums_end")
+            if s.get("payments_left") != 0:
+                premium, invested, cost, source = _insurance_split(inv, s, today)
+                per_month = invested
+                extra = {"premium_per_month": str(_money(premium)),
+                         "cost_per_month": str(_money(cost)) if cost is not None else None, "split_from": source}
             paid, total = Decimal(s["paid_so_far"]), (Decimal(s["total_premiums"]) if s.get("total_premiums") else None)
             long_term.append({
                 "id": inv.id, "name": inv.name, "provider": inv.provider, "currency": inv.currency,
@@ -331,17 +362,38 @@ def savings_overview(user, today=None):
                 "premiums_end": ends, "maturity_date": s.get("maturity_date"), "months_left": s.get("months_left"),
                 "projected_maturity": s.get("projected_maturity"), "quoted_maturity": s.get("quoted_maturity"),
                 "paid_progress": float(min(paid / total, 1) * 100) if total else None,
+                **extra,
             })
         elif inv.kind == "rd":
             if not s.get("matured"):
                 per_month = Decimal(inv.payment)
             ends = s.get("maturity_date")
+            savings.append({"id": inv.id, "kind": "rd", "name": inv.name, "provider": inv.provider, "currency": inv.currency,
+                            "paid_so_far": s["paid_so_far"], "payments_made": s["payments_made"],
+                            "payments_left": s.get("payments_left"), "value_now": s["value_now"],
+                            "interest_so_far": str(_money(Decimal(s["value_now"]) - Decimal(s["paid_so_far"]))),
+                            "maturity": s.get("maturity"), "maturity_date": ends,
+                            "interest_at_maturity": s.get("interest"), "rate": str(inv.rate)})
         elif inv.kind == "chit":
             if s.get("payments_left"):
                 per_month = Decimal(s["per_month_estimate"])
             ends = s.get("end_date")
+            savings.append({"id": inv.id, "kind": "chit", "name": inv.name, "provider": inv.provider, "currency": inv.currency,
+                            "paid_so_far": s["paid_so_far"], "payments_made": s["payments_made"],
+                            "payments_left": s["payments_left"], "months_behind": s["months_behind"],
+                            "still_to_pay": s["still_to_pay"], "per_month": s["per_month_estimate"], "end_date": ends,
+                            "chit_value": str(_money(inv.chit_value)) if inv.chit_value is not None else None,
+                            "prized": inv.prized, "prized_date": inv.prized_date.isoformat() if inv.prized_date else None,
+                            "prize_amount": str(_money(inv.prize_amount)) if inv.prize_amount is not None else None,
+                            "deposit_where": inv.get_deposit_where_display() if inv.deposit_where else "",
+                            "deposit_rate": str(inv.deposit_rate) if inv.deposit_rate is not None else None,
+                            "deposit_value_now": s.get("deposit_value_now"),
+                            "deposit_interest_so_far": s.get("deposit_interest_so_far"),
+                            "deposit_interest_at_end": s.get("deposit_interest_at_end"),
+                            "profit_at_end": s["net_result"], "worth_now": s["worth"]})
         if per_month:
             contributions.append({"name": inv.name, "kind": inv.kind, "provider": inv.provider, "currency": inv.currency,
                                   "per_month": str(_money(per_month)), "payment": str(_money(inv.payment)),
-                                  "frequency": inv.payment_frequency, "ends": ends})
-    return {"contributions": contributions, "long_term": long_term}
+                                  "frequency": inv.payment_frequency, "ends": ends, **extra})
+    return {"contributions": contributions, "savings": savings, "long_term": long_term,
+            "income_per_month": str(_money(_monthly_income(user, today)))}

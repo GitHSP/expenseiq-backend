@@ -325,3 +325,26 @@ class SavingsOverviewTests(TestCase):
         res = APIClient()
         res.force_authenticate(user)
         self.assertEqual(res.get("/api/fp/savings-overview/").status_code, 200)
+
+    def test_only_the_invested_part_of_a_premium_counts_and_chits_show_profit(self):
+        from .investments import savings_overview
+        user = make_user("sav2@example.test")
+        RecurringItem.objects.create(user=user, label="Pay", amount=Decimal("2000"), category="income",
+                                     frequency="biweekly", due_day=1)
+        Investment.objects.create(user=user, kind="insurance", name="UL", currency="CAD", start_date=date(2022, 1, 1),
+                                  payment=Decimal("200"), payment_frequency="monthly", rate=Decimal("5"),
+                                  paying_years=20, term_years=40, yearly_cost=Decimal("600"))
+        chit = Investment.objects.create(user=user, kind="chit", name="Chit", currency="INR", start_date=date(2026, 1, 10),
+                                         payment=Decimal("5000"), months=20, chit_value=Decimal("100000"),
+                                         prized=True, prized_date=date(2026, 3, 10), prize_amount=Decimal("80000"),
+                                         deposit_where="chit_company", deposit_amount=Decimal("80000"),
+                                         deposit_rate=Decimal("7.3"), deposit_start=date(2026, 3, 10))
+        for month in (1, 2, 3):
+            InvestmentPayment.objects.create(investment=chit, date=date(2026, month, 10), amount=Decimal("4500"))
+        o = savings_overview(user, today=date(2026, 4, 9))
+        ul = next(c for c in o["contributions"] if c["name"] == "UL")
+        self.assertEqual((ul["per_month"], ul["premium_per_month"], ul["cost_per_month"]), ("150.00", "200.00", "50.00"))
+        c = o["savings"][0]
+        self.assertEqual((c["paid_so_far"], c["prized"], c["deposit_interest_so_far"]), ("13500.00", True, "480.00"))
+        self.assertIsNotNone(c["profit_at_end"])
+        self.assertEqual(o["income_per_month"], "4333.33")                   # biweekly 2,000 × 26 / 12
