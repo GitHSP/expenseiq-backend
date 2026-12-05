@@ -124,6 +124,12 @@ class InvestmentMathTests(TestCase):
         self.assertEqual(s["per_month_estimate"], "4333.33")
         self.assertEqual(s["still_to_pay"], "79666.67")            # rising from 4,333 to the full 5,000
         self.assertEqual(s["last_instalment"], "5000.00")
+        # Set instalments 3 × 5,000 = 15,000; paid 13,000 after the share.
+        self.assertEqual((s["set_so_far"], s["share_so_far"], s["share_pct_so_far"]), ("15000.00", "2000.00", "13.3"))
+        self.assertEqual((s["profit_so_far"], s["profit_so_far_pct"]), ("2480.00", "19.1"))   # share + interest
+        self.assertEqual(s["bid_discount"], "20000.00")
+        # The end result is the share, plus the interest, less the discount.
+        self.assertEqual(Decimal(s["net_result"]), Decimal(s["share_at_end"]) + Decimal(s["deposit_interest_at_end"]) - Decimal("20000"))
         self.assertLess(float(s["yearly_return"]), 0)              # 92,667 in, 88,288 back
         self.assertEqual(s["months_behind"], 0)
         self.assertEqual(s["deposit_interest_so_far"], "480.00")   # 80,000 × 7.3% × 30 days

@@ -306,7 +306,24 @@ def _chit(inv, today):
         if end_date and received:
             flows.append((max(end_date, today), received))
     yearly = _xirr(flows)
+
+    # Where the result comes from: the share (dividend) taken off each set
+    # instalment, interest on the prize, less the discount bid to take it.
+    full_inst = Decimal(inv.payment or 0)
+    full_so_far = full_inst * count
+    share_so_far = full_so_far - paid_total
+    share_at_end = full_inst * n - paid_total - still_to_pay if n else None
+    discount = (Decimal(inv.chit_value or 0) - Decimal(inv.prize_amount or 0)) if inv.prized and inv.chit_value else Decimal(0)
+    profit_so_far = share_so_far + (interest_now or 0)      # gained so far; the discount counts at the end
     return {
+        "set_instalment": full_inst,
+        "set_so_far": full_so_far,
+        "share_so_far": share_so_far,
+        "share_pct_so_far": _pct(share_so_far, full_so_far),
+        "share_at_end": share_at_end,
+        "bid_discount": discount,
+        "profit_so_far": profit_so_far,
+        "profit_so_far_pct": _pct(profit_so_far, paid_total),
         "paid_so_far": paid_total,
         "payments_made": count,
         "payments_left": left,
@@ -449,6 +466,8 @@ def savings_overview(user, today=None):
                             "deposit_interest_at_end": s.get("deposit_interest_at_end"),
                             "profit_at_end": s["net_result"], "worth_now": s["worth"],
                             "last_instalment": s["last_instalment"], "yearly_return": s["yearly_return"],
+                            **{k: s[k] for k in ("set_instalment", "set_so_far", "share_so_far", "share_pct_so_far",
+                                                 "share_at_end", "bid_discount", "profit_so_far", "profit_so_far_pct")},
                             "profit_pct": _pct(s["net_result"], Decimal(s["paid_so_far"]) + Decimal(s["still_to_pay"] or 0))})
         if per_month:
             contributions.append({"name": inv.name, "kind": inv.kind, "provider": inv.provider, "currency": inv.currency,
