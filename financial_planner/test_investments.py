@@ -347,4 +347,6 @@ class SavingsOverviewTests(TestCase):
         c = o["savings"][0]
         self.assertEqual((c["paid_so_far"], c["prized"], c["deposit_interest_so_far"]), ("13500.00", True, "480.00"))
         self.assertIsNotNone(c["profit_at_end"])
+        total_in = Decimal(c["paid_so_far"]) + Decimal(c["still_to_pay"])
+        self.assertEqual(c["profit_pct"], str((Decimal(c["profit_at_end"]) / total_in * 100).quantize(Decimal("0.1"))))
         self.assertEqual(o["income_per_month"], "4333.33")                   # biweekly 2,000 × 26 / 12

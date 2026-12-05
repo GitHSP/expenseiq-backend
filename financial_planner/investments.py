@@ -303,6 +303,14 @@ def _chit(inv, today):
 
 # ── Planner → Savings ──
 
+def _pct(gain, paid):
+    """Gain as a % of everything paid in, one decimal; None if nothing is paid."""
+    paid = Decimal(paid or 0)
+    if gain is None or paid <= 0:
+        return None
+    return str((Decimal(gain) / paid * 100).quantize(Decimal("0.1")))
+
+
 def _insurance_split(inv, s, today):
     """(premium a month, going into the fund a month, cost a month, source)."""
     from .policy_plan import invested_now
@@ -373,7 +381,9 @@ def savings_overview(user, today=None):
                             "payments_left": s.get("payments_left"), "value_now": s["value_now"],
                             "interest_so_far": str(_money(Decimal(s["value_now"]) - Decimal(s["paid_so_far"]))),
                             "maturity": s.get("maturity"), "maturity_date": ends,
-                            "interest_at_maturity": s.get("interest"), "rate": str(inv.rate)})
+                            "interest_at_maturity": s.get("interest"), "rate": str(inv.rate),
+                            "interest_pct": _pct(s.get("interest"), Decimal(s["maturity"]) - Decimal(s["interest"]))
+                            if s.get("maturity") and s.get("interest") else None})
         elif inv.kind == "chit":
             if s.get("payments_left"):
                 per_month = Decimal(s["per_month_estimate"])
@@ -390,7 +400,8 @@ def savings_overview(user, today=None):
                             "deposit_value_now": s.get("deposit_value_now"),
                             "deposit_interest_so_far": s.get("deposit_interest_so_far"),
                             "deposit_interest_at_end": s.get("deposit_interest_at_end"),
-                            "profit_at_end": s["net_result"], "worth_now": s["worth"]})
+                            "profit_at_end": s["net_result"], "worth_now": s["worth"],
+                            "profit_pct": _pct(s["net_result"], Decimal(s["paid_so_far"]) + Decimal(s["still_to_pay"] or 0))})
         if per_month:
             contributions.append({"name": inv.name, "kind": inv.kind, "provider": inv.provider, "currency": inv.currency,
                                   "per_month": str(_money(per_month)), "payment": str(_money(inv.payment)),
