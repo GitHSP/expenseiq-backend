@@ -66,6 +66,35 @@ class CashFlowTests(TestCase):
         self.assertFalse(out["stale"])
         self.assertEqual(self.run_flow(days=7, balance=Decimal("10"))["start_balance"], Decimal("10"))
 
+    def test_starts_from_the_balance_typed_in_less_what_was_paid_since(self):
+        from django.utils import timezone
+        from datetime import timedelta
+        from .models import ChecklistItem, MonthlyPlan
+        acc = Account.objects.create(user=self.user, name="Chequing", kind="chequing", current_balance=Decimal("900"),
+                                     balance_updated_at=timezone.now() - timedelta(hours=2))
+        Statement.objects.create(user=self.user, account=acc, filename="a.pdf", period_start=date(2026, 2, 1),
+                                 period_end=date(2026, 2, 28), new_balance=Decimal("750"))
+        plan = MonthlyPlan.objects.create(user=self.user, year=2026, month=3)
+        ChecklistItem.objects.create(monthly_plan=plan, label="Phone", amount=Decimal("60"), category="fixed_expense",
+                                     is_completed=True, completed_at=timezone.now())
+        out = self.run_flow(days=7)
+        self.assertEqual((out["balance_source"], out["start_balance"]), ("typed", Decimal("840")))   # 900 typed − 60 paid since
+        self.assertFalse(out["stale"])
+        self.assertEqual(self.run_flow(days=7, balance=Decimal("10"))["balance_source"], "entered")
+
+    def test_pay_due_since_the_balance_was_typed_counts_as_received(self):
+        from datetime import datetime
+        from django.utils import timezone
+        # Typed on Mar 11; pay (biweekly from Mar 13) lands on the 13th, not ticked; today is the 14th.
+        Account.objects.create(user=self.user, name="Chequing", kind="chequing", current_balance=Decimal("200"),
+                               balance_updated_at=timezone.make_aware(datetime(2026, 3, 11, 9, 0)))
+        out = build_cashflow(self.user, today=date(2026, 3, 14), days=7)
+        self.assertEqual(out["start_balance"], Decimal("1200"))                        # 200 + 1,000 pay
+        self.assertEqual([p["date"] for p in out["typed"]["pay_since"]], ["2026-03-13"])
+        # Typed after it landed: not counted twice.
+        Account.objects.filter(user=self.user).update(balance_updated_at=timezone.make_aware(datetime(2026, 3, 13, 18, 0)))
+        self.assertEqual(build_cashflow(self.user, today=date(2026, 3, 14), days=7)["start_balance"], Decimal("200"))
+
     def test_api_private_and_tolerates_bad_input(self):
         client = APIClient()
         self.assertEqual(client.get("/api/fp/cash-flow/").status_code, 401)

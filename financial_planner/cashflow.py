@@ -35,11 +35,53 @@ def _start_balance(user):
     return (total, as_of) if found else (None, None)
 
 
+def _pay_since(user, after, today):
+    """The Planner's expected income due after `after` up to today: pay lands by
+    itself (income isn't ticked in the Planner), so it counts as received."""
+    out = []
+    for y, m in _months(after, today):
+        desired, _ = _desired_items(user, y, m)
+        last = monthrange(y, m)[1]
+        for _key, f in desired:
+            if f["category"] != "income" or not f["due_day"]:
+                continue
+            when = date(y, m, min(f["due_day"], last))
+            if after < when <= today:
+                out.append({"label": f["label"], "date": when.isoformat(), "amount": f["amount"]})
+    return out
+
+
+def _typed_balance(user, today):
+    """The balance typed in from the bank app (Accounts → Available), less the
+    Planner payments ticked since, plus income ticked since and pay that was due
+    since but isn't ticked; None if there isn't one."""
+    from expenses.account_views import _main_bank, _since_update
+    main = _main_bank(user)
+    if not main:
+        return None
+    since = _since_update(main)
+    typed_on = timezone.localtime(main.balance_updated_at).date()
+    pay = _pay_since(user, typed_on, today)
+    pay_total = sum((p["amount"] for p in pay), Decimal("0.00"))
+    return {"balance": main.current_balance + Decimal(since["received"]) - Decimal(since["paid"]) + pay_total,
+            "typed": main.current_balance, "updated_at": main.balance_updated_at, "account": main.name,
+            "paid_since": Decimal(since["paid"]), "received_since": Decimal(since["received"]) + pay_total,
+            "pay_since": pay}
+
+
 def build_cashflow(user, days=60, balance=None, today=None):
     today = today or timezone.localdate()
     end = today + timedelta(days=days)
     statement_balance, as_of = _start_balance(user)
-    start = balance if balance is not None else (statement_balance or Decimal("0.00"))
+    # Today's balance: what the user enters here, else the one typed in from the
+    # bank app, else the latest statement's.
+    typed = _typed_balance(user, today) if balance is None else None
+    if balance is not None:
+        start, source = balance, "entered"
+    elif typed:
+        start, source = typed["balance"], "typed"
+    else:
+        start, source = statement_balance or Decimal("0.00"), "statement"
 
     done = set()
     for item in ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=today.year, monthly_plan__month=today.month,
@@ -92,9 +134,13 @@ def build_cashflow(user, days=60, balance=None, today=None):
         "today": today.isoformat(), "end": end.isoformat(), "days": days,
         "start_balance": start,
         "entered": balance is not None,
+        "balance_source": source,
+        "typed": None if not typed else {
+            "account": typed["account"], "typed": typed["typed"], "updated_at": typed["updated_at"].isoformat(),
+            "paid_since": typed["paid_since"], "received_since": typed["received_since"], "pay_since": typed["pay_since"]},
         "statement_balance": statement_balance,
         "statement_date": as_of.isoformat() if as_of else None,
-        "stale": as_of is None or (today - as_of).days > BUFFER_DAYS,
+        "stale": source == "statement" and (as_of is None or (today - as_of).days > BUFFER_DAYS),
         "end_balance": running,
         "money_in": money_in, "money_out": money_out,
         "lowest": lowest, "lowest_date": lowest_date.isoformat(),
