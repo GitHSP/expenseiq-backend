@@ -122,11 +122,13 @@ class InvestmentMathTests(TestCase):
         self.assertEqual(s["paid_so_far"], "13000.00")
         self.assertEqual(s["payments_left"], 17)
         self.assertEqual(s["per_month_estimate"], "4333.33")
-        self.assertEqual(s["still_to_pay"], "73666.67")
+        self.assertEqual(s["still_to_pay"], "79666.67")            # rising from 4,333 to the full 5,000
+        self.assertEqual(s["last_instalment"], "5000.00")
+        self.assertLess(float(s["yearly_return"]), 0)              # 92,667 in, 88,288 back
         self.assertEqual(s["months_behind"], 0)
         self.assertEqual(s["deposit_interest_so_far"], "480.00")   # 80,000 × 7.3% × 30 days
         self.assertEqual(s["end_date"], "2027-08-10")
-        self.assertEqual(Decimal(s["worth"]), Decimal("80480.00") - Decimal("73666.67"))
+        self.assertEqual(Decimal(s["worth"]), Decimal("80480.00") - Decimal("79666.67"))
 
     def test_chit_not_prized_counts_paid_in(self):
         chit = self.make(kind="chit", name="Chit", currency="INR", start_date=date(2026, 1, 10),
@@ -135,7 +137,8 @@ class InvestmentMathTests(TestCase):
         s = summarize(chit, today=date(2026, 3, 15))
         self.assertEqual(s["worth"], "4000.00")
         self.assertEqual(s["months_behind"], 2)
-        self.assertEqual(s["still_to_pay"], "36000.00")            # 9 more at the recent 4,000
+        self.assertEqual(s["still_to_pay"], "41000.00")            # 9 more, rising from 4,000 to 5,000
+        self.assertGreater(float(s["yearly_return"]), 0)           # 45,000 in, 50,000 back
 
 
 class InvestmentApiTests(TestCase):

@@ -262,7 +262,16 @@ def _chit(inv, today):
     recent = payments[-3:]
     per_month = (sum((p.amount for p in recent), Decimal(0)) / len(recent)) if recent else Decimal(inv.payment)
     left = max(n - count, 0)
-    still_to_pay = per_month * left
+    # An instalment is the chit's set instalment less that month's dividend,
+    # and the dividend shrinks as the chit nears its end: the coming
+    # instalments rise from today's level to the set instalment by the last,
+    # never above it.
+    full = Decimal(inv.payment) if inv.payment else (Decimal(inv.chit_value) / n if inv.chit_value and n else None)
+    if full is not None and full > per_month and left:
+        coming = [per_month + (full - per_month) * k / left for k in range(1, left + 1)]
+    else:
+        coming = [per_month] * left
+    still_to_pay = sum(coming, Decimal(0))
     end_date = add_months(inv.start_date, n - 1) if n else None
     due = min(months_between(inv.start_date, today) + 1, n) if today >= inv.start_date else 0
 
@@ -278,12 +287,25 @@ def _chit(inv, today):
         interest_now = interest(today)
         interest_end = interest(max(end_date, today)) if end_date else interest_now
 
+    # Money in and out, to work out the yearly return: instalments paid and to
+    # come; the prize when it was paid out, or, kept on deposit, at the end
+    # with its interest. A chit not yet prized pays its full value at the end.
+    flows = [(p.date, -p.amount) for p in payments]
+    flows += [(add_months(inv.start_date, count + k), -amt) for k, amt in enumerate(coming)]
     if inv.prized:
         received = Decimal(inv.prize_amount or 0) + (interest_end or 0)
         worth = (deposit + interest_now if deposit is not None else Decimal(0)) - still_to_pay
+        kept = min(deposit, Decimal(inv.prize_amount or 0)) if deposit is not None else Decimal(0)
+        if Decimal(inv.prize_amount or 0) > kept:
+            flows.append((inv.prized_date or today, Decimal(inv.prize_amount) - kept))
+        if end_date and (kept or interest_end):
+            flows.append((max(end_date, today), kept + (interest_end or 0)))
     else:
         received = Decimal(inv.chit_value or 0)          # the full value, if taken in the last month
         worth = paid_total
+        if end_date and received:
+            flows.append((max(end_date, today), received))
+    yearly = _xirr(flows)
     return {
         "paid_so_far": paid_total,
         "payments_made": count,
@@ -298,7 +320,32 @@ def _chit(inv, today):
         "deposit_value_now": deposit + interest_now if deposit is not None else None,
         "net_result": received - paid_total - still_to_pay,
         "worth": worth,
+        "last_instalment": coming[-1] if coming else None,
+        "yearly_return": None if yearly is None else f"{yearly * 100:.1f}",
     }
+
+
+def _xirr(flows):
+    """The yearly rate that makes these dated amounts add up to nothing, or
+    None (no money both in and out, or no answer between -99% and 1000%)."""
+    if not flows or not any(a > 0 for _, a in flows) or not any(a < 0 for _, a in flows):
+        return None
+    first = min(d for d, _ in flows)
+    pts = [((d - first).days / 365, float(a)) for d, a in flows]
+
+    def npv(r):
+        return sum(a / (1 + r) ** t for t, a in pts)
+
+    lo, hi = -0.99, 10.0
+    if npv(lo) * npv(hi) > 0:
+        return None
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if npv(lo) * npv(mid) <= 0:
+            hi = mid
+        else:
+            lo = mid
+    return (lo + hi) / 2
 
 
 # ── Planner → Savings ──
@@ -401,6 +448,7 @@ def savings_overview(user, today=None):
                             "deposit_interest_so_far": s.get("deposit_interest_so_far"),
                             "deposit_interest_at_end": s.get("deposit_interest_at_end"),
                             "profit_at_end": s["net_result"], "worth_now": s["worth"],
+                            "last_instalment": s["last_instalment"], "yearly_return": s["yearly_return"],
                             "profit_pct": _pct(s["net_result"], Decimal(s["paid_so_far"]) + Decimal(s["still_to_pay"] or 0))})
         if per_month:
             contributions.append({"name": inv.name, "kind": inv.kind, "provider": inv.provider, "currency": inv.currency,
