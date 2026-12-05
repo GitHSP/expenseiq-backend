@@ -359,3 +359,37 @@ class SavingsOverviewTests(TestCase):
         total_in = Decimal(c["paid_so_far"]) + Decimal(c["still_to_pay"])
         self.assertEqual(c["profit_pct"], str((Decimal(c["profit_at_end"]) / total_in * 100).quantize(Decimal("0.1"))))
         self.assertEqual(o["income_per_month"], "4333.33")                   # biweekly 2,000 × 26 / 12
+
+    def test_worth_now_and_ahead_leaves_debts_out(self):
+        from expenses.models import Account, Statement
+        from .investments import savings_worth
+        from .models import Debt
+        user = make_user("worth@example.test")
+        chq = Account.objects.create(user=user, name="Chq", kind="chequing")
+        Statement.objects.create(user=user, account=chq, filename="c.pdf", period_start=date(2026, 11, 1),
+                                 period_end=date(2026, 11, 30), new_balance=Decimal("1200.00"))
+        over = Account.objects.create(user=user, name="Over", kind="savings")
+        Statement.objects.create(user=user, account=over, filename="o.pdf", period_start=date(2026, 11, 1),
+                                 period_end=date(2026, 11, 30), new_balance=Decimal("-50.00"))
+        Debt.objects.create(user=user, name="Card", current_balance=Decimal("900"), minimum_payment=Decimal("25"),
+                            annual_interest_rate=Decimal("20"), debt_type="credit_card")
+        Investment.objects.create(user=user, kind="rd", name="RD", currency="INR", start_date=date(2026, 1, 5),
+                                  payment=Decimal("1000"), rate=Decimal("7"), months=24)
+        chit = Investment.objects.create(user=user, kind="chit", name="Chit", currency="INR", start_date=date(2026, 1, 10),
+                                         payment=Decimal("5000"), months=20, chit_value=Decimal("100000"),
+                                         prized=True, prized_date=date(2026, 3, 10), prize_amount=Decimal("80000"),
+                                         deposit_where="chit_company", deposit_amount=Decimal("80000"),
+                                         deposit_rate=Decimal("7.3"), deposit_start=date(2026, 3, 10))
+        InvestmentPayment.objects.create(investment=chit, date=date(2026, 1, 10), amount=Decimal("4500"))
+        w = savings_worth(user, today=date(2026, 12, 5))
+        self.assertEqual(w["years"], [1, 5, 10, 20])
+        by = {i["name"]: i for i in w["items"]}
+        bank = by["Bank accounts"]
+        self.assertEqual((bank["now"], bank["at"]["20"]), ("1200.00", "1200.00"))     # overdrawn one and the card: out
+        rd = by["RD"]
+        self.assertGreater(Decimal(rd["at"]["1"]), Decimal(rd["now"]))
+        self.assertEqual(rd["at"]["5"], rd["at"]["20"])                                 # held once it matures
+        c = by["Chit"]
+        # Paid out by the end: the deposit with all its interest.
+        interest_end = Decimal("80000") * Decimal("0.073") * Decimal((date(2027, 8, 10) - date(2026, 3, 10)).days) / 365
+        self.assertEqual(Decimal(c["at"]["1"]), (Decimal("80000") + interest_end).quantize(Decimal("0.01")))

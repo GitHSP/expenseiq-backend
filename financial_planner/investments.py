@@ -474,4 +474,90 @@ def savings_overview(user, today=None):
                                   "per_month": str(_money(per_month)), "payment": str(_money(inv.payment)),
                                   "frequency": inv.payment_frequency, "ends": ends, **extra})
     return {"contributions": contributions, "savings": savings, "long_term": long_term,
-            "income_per_month": str(_money(_monthly_income(user, today)))}
+            "income_per_month": str(_money(_monthly_income(user, today))),
+            "worth": savings_worth(user, today)}
+
+
+# ── Planner → Savings: what it's all worth, now and ahead ──
+
+WORTH_YEARS = (1, 5, 10, 20)
+
+
+def _chit_worth_at(inv, s, when, today):
+    """A chit's worth on a later date: today's worth moving to what it pays at
+    the end (prize and deposit interest, or the full value if not prized),
+    reached once every instalment is paid."""
+    end = date.fromisoformat(s["end_date"]) if s.get("end_date") else None
+    now = Decimal(s["worth"])
+    if inv.prized:
+        # Deposit and its interest at the end, nothing left to pay.
+        final = now + Decimal(s["still_to_pay"] or 0) + (Decimal(s["deposit_interest_at_end"] or 0)
+                                                          - Decimal(s["deposit_interest_so_far"] or 0))
+    else:
+        final = Decimal(inv.chit_value or 0) or now
+    if not end or when >= end:
+        return final
+    total = max((end - today).days, 1)
+    return now + (final - now) * Decimal((when - today).days) / total
+
+
+def _insurance_worth_at(inv, plan, when):
+    """From the policy's own plan (middle return): what cancelling would pay
+    at the anniversary nearest `when`. None without a plan."""
+    if not plan or not plan.get("projections"):
+        return None
+    proj = plan["projections"][len(plan["projections"]) // 2]
+    if not proj["points"]:
+        return None
+    best = min(proj["points"], key=lambda p: abs((date.fromisoformat(p["date"]) - when).days))
+    if proj["lapse_age"] and best["age"] >= proj["lapse_age"]:
+        return Decimal(0)
+    return Decimal(str(best["surrender"]))
+
+
+def savings_worth(user, today=None):
+    """Everything the user owns, debts left out: bank balances from the latest
+    statements and each active investment, worth now and in 1, 5, 10 and 20
+    years. Amounts stay in each item's currency."""
+    from expenses.models import Account, Statement
+    from .models import Investment
+    from .policy_plan import build_plan
+    today = today or date.today()
+    whens = {str(y): add_months(today, 12 * y) for y in WORTH_YEARS}
+    items = []
+
+    banks, latest, n = Decimal(0), None, 0
+    for acc in Account.objects.filter(user=user, kind__in=("chequing", "savings"), closed=False):
+        st = Statement.objects.filter(account=acc, new_balance__isnull=False).order_by("-period_end").first()
+        if st:
+            banks += max(st.new_balance, Decimal(0))       # an overdrawn account is a debt: left out
+            latest = max(latest, st.period_end) if latest else st.period_end
+            n += 1
+    if n:
+        items.append({"name": "Bank accounts", "kind": "bank", "currency": "CAD", "now": str(_money(banks)),
+                      "at": {k: str(_money(banks)) for k in whens},
+                      "note": f"{n} account{'s' if n != 1 else ''}, as of {latest:%b} {latest.day}; kept as they are"})
+
+    for inv in Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"):
+        s = summarize(inv, today)
+        now = Decimal(s["worth"] or 0)
+        at, note = {}, ""
+        if inv.kind == "chit":
+            at = {k: _chit_worth_at(inv, s, w, today) for k, w in whens.items()}
+            note = f"paid out {date.fromisoformat(s['end_date']):%b %Y}" if s.get("end_date") else ""
+        elif inv.kind == "insurance":
+            plan = build_plan(inv, today) if (inv.plan or {}).get("coi") else None
+            if plan:
+                at = {k: _insurance_worth_at(inv, plan, w) for k, w in whens.items()}
+                mid = plan["projections"][len(plan["projections"]) // 2]["rate"]
+                note = f"if cancelled then, at {mid}% a year"
+            else:
+                at = {k: Decimal(summarize(inv, w)["worth"] or 0) for k, w in whens.items()}
+                note = f"at {inv.rate.normalize()}% a year"
+        else:                                          # RD, FD: their own growth, held once matured
+            at = {k: Decimal(summarize(inv, w)["worth"] or 0) for k, w in whens.items()}
+            if s.get("maturity_date"):
+                note = f"matures {date.fromisoformat(s['maturity_date']):%b %Y}"
+        items.append({"name": inv.name, "kind": inv.kind, "currency": inv.currency, "now": str(_money(now)),
+                      "at": {k: None if v is None else str(_money(v)) for k, v in at.items()}, "note": note})
+    return {"years": list(WORTH_YEARS), "dates": {k: w.isoformat() for k, w in whens.items()}, "items": items}

@@ -33,6 +33,7 @@ urlpatterns = [
     path('investments/',                    views.InvestmentListCreateView.as_view(), name='fp-investment-list'),
     path('investments/<int:pk>/',           views.InvestmentDetailView.as_view(),     name='fp-investment-detail'),
     path('investments/<int:pk>/payments/',  views.InvestmentPaymentView.as_view(),    name='fp-investment-payments'),
+    path('investments/<int:pk>/read/',      views.ReadPolicyDocumentsView.as_view(),  name='fp-investment-read'),
     path('investments/<int:pk>/payments/<int:payment_id>/', views.InvestmentPaymentView.as_view(),
          name='fp-investment-payment'),
     path('goals/',                          views.SavingsGoalListView.as_view(),      name='fp-goals'),

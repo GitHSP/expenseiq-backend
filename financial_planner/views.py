@@ -683,3 +683,28 @@ class UsagePlanView(APIView):
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         sync_current_month(request.user)
         return self.get(request)
+
+
+class ReadPolicyDocumentsView(APIView):
+    """POST {"documents": [ids]}: Aurora reads the policy's documents and
+    streams back what she finds and the plan with it (not saved)."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from django.http import StreamingHttpResponse
+        from .access import can_use
+        from .doc_models import Document
+        from .plan_reader import MAX_DOCS, read_stream
+        if not can_use(request.user, "aurora"):
+            return Response({"error": "Aurora isn't turned on for your account."}, status=status.HTTP_403_FORBIDDEN)
+        inv = get_object_or_404(Investment, pk=pk, user=request.user, kind="insurance")
+        ids = request.data.get("documents")
+        if not isinstance(ids, list) or not ids or len(ids) > MAX_DOCS or not all(isinstance(i, int) for i in ids):
+            return Response({"error": f"Pick 1 to {MAX_DOCS} documents."}, status=status.HTTP_400_BAD_REQUEST)
+        docs = list(Document.objects.filter(user=request.user, id__in=ids))
+        if len(docs) != len(set(ids)):
+            return Response({"error": "Document not found."}, status=status.HTTP_404_NOT_FOUND)
+        res = StreamingHttpResponse(read_stream(inv, docs), content_type="application/x-ndjson")
+        res["Cache-Control"] = "no-cache"
+        res["X-Accel-Buffering"] = "no"           # pass each line on as it comes
+        return res
