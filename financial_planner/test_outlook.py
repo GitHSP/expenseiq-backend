@@ -65,6 +65,13 @@ class OutlookTests(TestCase):
         self.assertIn("Card is close to its limit", titles)
         self.assertIn("Extra money saves the most on Card", titles)
 
+    def test_biweekly_pay_counts_two_paycheques_a_month(self):
+        # The third paycheque a couple of months a year is a bonus, not planned on.
+        RecurringItem.objects.filter(user=self.user, label="Pay").update(amount=Decimal("2000"), frequency="biweekly",
+                                                                         anchor_date=date(2026, 1, 2))
+        out = build_outlook(self.user, target_months=24, today=date(2026, 1, 15))
+        self.assertEqual(out["basis"]["budget"], 1500)                   # 2 × 2,000 − 2,500 rent
+
     def test_entered_budget_and_short_budget(self):
         out = build_outlook(self.user, budget=100.0, today=date(2026, 1, 15))
         self.assertTrue(out["basis"]["entered"])

@@ -31,6 +31,9 @@ from .models import Debt, EmergencyFund, Investment, RecurringItem
 MAX_MONTHS = 600                      # 50 years: past this it's "not at this pace"
 MIN_CARD_PRINCIPAL = 10.0             # a card's minimum always pays off at least this
 PER_MONTH = {"weekly": 52 / 12, "biweekly": 26 / 12}
+# Pay counts only what lands every month (2 bi-weekly, 4 weekly); the extra
+# paycheques a couple of months a year are a bonus, not planned on.
+PAY_PER_MONTH = {"weekly": 4, "biweekly": 2}
 STALE_DAYS = 45
 UTILIZATION_TARGETS = (50, 40, 30)    # % of the credit limit
 
@@ -188,7 +191,7 @@ def _averages(user, today):
                 "living": max(living / len(months), 0.0), "latest_statement": latest, "spending": _rows(rows)}
 
     planned = RecurringItem.objects.filter(user=user, is_active=True, debt__isnull=True)
-    income = sum(float(r.amount) * PER_MONTH.get(r.frequency, 1) for r in planned if r.category == "income")
+    income = sum(float(r.amount) * PAY_PER_MONTH.get(r.frequency, 1) for r in planned if r.category == "income")
     living = sum(float(r.amount) * PER_MONTH.get(r.frequency, 1) for r in planned if r.category != "income")
     rows = [(r.label, float(r.amount) * PER_MONTH.get(r.frequency, 1)) for r in planned if r.category != "income"]
     return {"source": "plan", "months": [], "income": income, "living": living, "latest_statement": latest,
@@ -335,7 +338,7 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
         return max(amount - other_payments, 0.0)
 
     avg = _averages(user, today)
-    planned_pay = sum(float(r.amount) * PER_MONTH.get(r.frequency, 1) for r in
+    planned_pay = sum(float(r.amount) * PAY_PER_MONTH.get(r.frequency, 1) for r in
                       RecurringItem.objects.filter(user=user, is_active=True, category="income"))
     pay = planned_pay or avg["income"]
     estimated = pay - avg["living"]
@@ -343,7 +346,7 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
     pace_budget = for_chosen(budget if budget is not None else pay_budget)
     pay_budget = for_chosen(pay_budget)
     active = RecurringItem.objects.filter(user=user, is_active=True)
-    pay_rows = [(r.label, float(r.amount) * PER_MONTH.get(r.frequency, 1)) for r in active.filter(category="income")]
+    pay_rows = [(r.label, float(r.amount) * PAY_PER_MONTH.get(r.frequency, 1)) for r in active.filter(category="income")]
     # Payments linked to a debt with a balance are that debt's payment (counted
     # with the debts); one linked to a debt that's paid off is just a bill now.
     owing = {d["id"] for d in all_debts}
