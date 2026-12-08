@@ -415,3 +415,4 @@ from .access import EmailPrefs, PageAccess  # noqa: E402,F401
 from .citizen_models import Activity, Address, CitizenProfile, Stay, TravelDoc, Trip  # noqa: E402,F401
 from .usage_plan import CardStrategy, UsageTarget  # noqa: E402,F401
 from .credit import CreditScore  # noqa: E402,F401
+from .widget import WidgetKey  # noqa: E402,F401
