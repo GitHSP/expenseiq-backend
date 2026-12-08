@@ -66,6 +66,9 @@ def send_backups(only_sunday=True):
             local = timezone.now().astimezone(ZoneInfo("America/Toronto"))
         if only_sunday and local.weekday() != 6:
             continue
+        from .access import wants_email
+        if not wants_email(user, "backup"):
+            continue
         body = ("Your weekly Glacier backup is attached: everything you've entered, as one file.\n\n"
                 "Keep it somewhere safe (it's your financial data). You can also download one any time "
                 "from Profile in Glacier.\n")

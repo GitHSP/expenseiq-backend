@@ -17,6 +17,7 @@ from financial_planner.reminder_email import (
     all_clear_html, all_clear_subject, all_clear_text, has_news, html, subject, text,
     weekly_html, weekly_subject, weekly_text,
 )
+from financial_planner.access import wants_email
 from financial_planner.reminders import build_reminders
 from financial_planner.weekly import build_weekly
 
@@ -35,13 +36,17 @@ class Command(BaseCommand):
         sent = 0
         weekly = weekly or timezone.localdate().weekday() == 6
         for user in get_user_model().objects.filter(is_active=True).exclude(email=""):
-            got_weekly = self.send_weekly(user, app_url, dry_run) if weekly else 0
+            got_weekly = self.send_weekly(user, app_url, dry_run) if weekly and wants_email(user, "weekly") else 0
             sent += got_weekly
+            if not (wants_email(user, "reminders") or wants_email(user, "all_clear")):
+                continue
             r = build_reminders(user, days=days)
             name = (user.first_name or "").strip()
             if not has_news(r):
-                if not got_weekly and not preview:
+                if not got_weekly and not preview and wants_email(user, "all_clear"):
                     sent += self.send_all_clear(user, app_url, name, dry_run)
+                continue
+            if not wants_email(user, "reminders"):
                 continue
             if preview:
                 with open(preview, "w", encoding="utf-8") as f:
