@@ -30,6 +30,12 @@ class WidgetTests(TestCase):
         self.assertEqual(w["payday"], {"date": "2026-03-13", "days": 3, "amount": "2000.00"})
         self.assertEqual([b["label"] for b in w["bills"]][:2], ["Rent", "Phone"])
         self.assertEqual(w["spent"], {"month": "40.00", "last_month_so_far": "25.00"})   # Feb 1-10 only
+        large = w["view"]["large"]
+        self.assertEqual(large[0], {"t": "head", "left": "GLACIER", "right": "Tue, Mar 10"})
+        rows = [p for p in large if p["t"] == "row"]
+        self.assertEqual([(r["left"], r["mid"], r["right"]) for r in rows[:3]],
+                         [("Pay", "Fri 13", "+$2,000"), ("Rent", "Sun 15", "−$900"), ("Phone", "Mar 20", "−$60")])
+        self.assertEqual(len([p for p in w["view"]["medium"] if p["t"] == "row"]), 3)
 
     def test_key_reads_only_the_widget_and_can_be_replaced_or_turned_off(self):
         anon = APIClient()

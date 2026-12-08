@@ -10,6 +10,7 @@ POST   /api/fp/widget/key/      (logged in) a new key, shown once (the old one s
 DELETE /api/fp/widget/key/      (logged in) turn the widget off
 """
 import hashlib
+import re
 import secrets
 from datetime import date, timedelta
 from decimal import Decimal
@@ -35,6 +36,11 @@ def _hash(key):
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
+def _short(label):
+    """'CIBC Visa payment ($50 below statement)' -> 'CIBC Visa payment': room is tight on a widget."""
+    return re.sub(r"\s*\([^)]*\)\s*$", "", label).split(" — ")[0].strip() or label
+
+
 def _money(v):
     return str(Decimal(v).quantize(Decimal("0.01")))
 
@@ -54,8 +60,10 @@ def build_widget(user, today=None):
         payday = {"date": pay["date"], "days": (when - today).days,
                   "amount": _money(sum((e["amount"] for e in same_day), Decimal("0")))}
 
-    bills = [{"label": b["label"], "date": b["date"], "days": b["days"], "amount": _money(b["amount"])}
-             for b in _due_soon(user, today, 31)[:3]]
+    bills = [{"label": _short(b["label"]), "date": b["date"], "days": b["days"], "amount": _money(b["amount"])}
+             for b in _due_soon(user, today, 31)[:7]]
+    pays = [{"label": _short(e["label"]), "date": e["date"], "days": (date.fromisoformat(e["date"]) - today).days,
+             "amount": _money(e["amount"])} for e in flow["events"] if e["amount"] > 0][:3]
 
     first = today.replace(day=1)
     last_first = (first - timedelta(days=1)).replace(day=1)
@@ -64,13 +72,72 @@ def build_widget(user, today=None):
     spent = Expense.objects.filter(user=user, date__gte=first, date__lte=today).aggregate(s=Sum("amount"))["s"] or 0
     before = Expense.objects.filter(user=user, date__gte=last_first,
                                     date__lte=last_first.replace(day=last_same)).aggregate(s=Sum("amount"))["s"] or 0
-    return {
+    data = {
         "today": today.isoformat(), "currency": "CAD",
         "balance": {"now": _money(flow["start_balance"]), "source": flow["balance_source"],
                     "lowest": _money(flow["lowest"]), "lowest_date": flow["lowest_date"]},
         "payday": payday,
+        "pays": pays,
         "bills": bills,
         "spent": {"month": _money(spent), "last_month_so_far": _money(before)},
+    }
+    data["view"] = layout(data, today)
+    return data
+
+
+# ── What the phone shows ─────────────────────────────────────────────
+# The script on the phone only draws these parts, so the look can change here
+# without pasting the script again. Parts: head, kpis, section, row, divider,
+# spacer, foot. Tones: pos (money in), neg (money out), bad, muted.
+
+DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _cash(v, sign=False):
+    v = Decimal(v)
+    s = f"${abs(v):,.0f}"
+    if v < 0:
+        return "−" + s
+    return ("+" + s) if sign else s
+
+
+def _day(iso, today):
+    d = date.fromisoformat(iso)
+    n = (d - today).days
+    return "Today" if n == 0 else "Tmrw" if n == 1 else f"{DAYS[d.weekday()]} {d.day}" if n < 7 else f"{MONTHS[d.month - 1]} {d.day}"
+
+
+def layout(d, today):
+    bal = d["balance"]
+    low = Decimal(bal["lowest"])
+    head = {"t": "head", "left": "GLACIER", "right": f"{DAYS[today.weekday()]}, {MONTHS[today.month - 1]} {today.day}"}
+    balance = {"label": "Balance now", "value": _cash(bal["now"]),
+               "note": (f"Short {_cash(-low)} by {_day(bal['lowest_date'], today)}" if low < 0
+                        else f"Lowest {_cash(low)}"), "tone": "bad" if low < 0 else "muted"}
+    pay = d["payday"]
+    payday = ({"label": "Next pay", "value": _cash(pay["amount"], sign=True), "note": _day(pay["date"], today), "tone": "pos"}
+              if pay else {"label": "Next pay", "value": "—", "note": "none in 45 days", "tone": "muted"})
+    coming = sorted([{"date": b["date"], "left": b["label"], "right": _cash(-Decimal(b["amount"])), "tone": "neg"} for b in d["bills"]]
+                    + [{"date": p["date"], "left": p["label"], "right": _cash(p["amount"], sign=True), "tone": "pos"} for p in d["pays"]],
+                    key=lambda x: (x["date"], x["tone"] == "neg"))
+    rows = [{"t": "row", "left": c["left"], "mid": _day(c["date"], today), "right": c["right"], "tone": c["tone"]} for c in coming]
+    spent = Decimal(d["spent"]["month"])
+    before = Decimal(d["spent"]["last_month_so_far"])
+    spent_kpi = {"label": "Spent this month", "value": _cash(spent) if spent else "—",
+                 "note": "nothing logged yet" if not spent else
+                         (f"{_cash(abs(spent - before))} {'less' if spent <= before else 'more'} than last month" if before else ""),
+                 "tone": "muted"}
+    last_kpi = {"label": "Last month by now", "value": _cash(before) if before else "—", "note": "", "tone": "muted"}
+    foot = {"t": "foot", "text": "Updated {time}"}
+    if not rows:
+        rows = [{"t": "row", "left": "Nothing due in the next month", "mid": "", "right": "", "tone": "muted"}]
+    return {
+        "small": [head, {"t": "kpis", "items": [balance]}, {"t": "spacer"}, *rows[:2]],
+        "medium": [head, {"t": "kpis", "items": [balance, payday]}, {"t": "divider"}, *rows[:3], {"t": "spacer"}],
+        "large": [head, {"t": "kpis", "items": [balance, payday]}, {"t": "divider"},
+                  {"t": "section", "text": "COMING UP"}, *rows[:8], {"t": "spacer"}, {"t": "divider"},
+                  {"t": "kpis", "items": [spent_kpi, last_kpi]}, foot],
     }
 
 
