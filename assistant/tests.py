@@ -736,3 +736,27 @@ class NextMonthPlanToolTests(TestCase):
         self.assertEqual((r["month"], r["spent"]), ("2026-11", "40.00"))
         spending = next(s for s in r["sections"] if s["title"] == "Spending by category")
         self.assertEqual(spending["groups"][0], {"name": "Food & Dining", "total": "40.00", "count": 1})
+
+
+class ExchangeRateToolTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="fx@example.test", username="fx", password="x-Test-12345")
+
+    def test_uses_the_apps_rates_and_converts(self):
+        from .tools import get_exchange_rates
+        from .views import _client_rates
+        ctx = _client_rates({"rates": {"CAD": 1, "INR": 62.5, "USD": 0.72, "bad!": 3, "EUR": -1}, "rates_time": "2026-12-08T10:00:00Z"})
+        self.assertEqual(set(ctx["rates"]), {"CAD", "INR", "USD"})
+        r = get_exchange_rates(self.user, currencies=["INR"], amount=50000, from_currency="INR", to_currency="CAD", _ctx=ctx)
+        self.assertEqual(r["rates"], [{"currency": "INR", "per_1_cad": 62.5, "cad_per_1": 0.016}])
+        self.assertEqual(r["converted"]["result"], 800.0)
+        self.assertEqual(r["source"], "the app's live rates")
+
+    def test_falls_back_to_the_server_and_says_when_it_cant(self):
+        from unittest import mock
+        from .tools import get_exchange_rates
+        with mock.patch("assistant.tools._server_rates", return_value=None):
+            self.assertFalse(get_exchange_rates(self.user, _ctx={})["ok"])
+        with mock.patch("assistant.tools._server_rates", return_value={"USD": 0.7}):
+            r = get_exchange_rates(self.user, currencies=["usd"], _ctx={})
+        self.assertEqual(r["rates"][0]["per_1_cad"], 0.7)

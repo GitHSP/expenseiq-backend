@@ -706,6 +706,57 @@ def rollover_month(user, **kwargs):
     }
 
 
+RATE_CURRENCIES = ("USD", "GBP", "EUR", "AUD", "INR", "AED")
+
+
+def _server_rates():
+    """Rates with CAD as the base, fetched by the server (cached an hour), or None."""
+    from django.core.cache import cache
+    rates = cache.get("fx_rates_cad")
+    if rates:
+        return rates
+    try:
+        import json as _json
+        from urllib.request import urlopen
+        with urlopen("https://open.er-api.com/v6/latest/CAD", timeout=6) as res:
+            data = _json.loads(res.read().decode("utf-8"))
+        if data.get("result") == "success":
+            rates = {k: float(v) for k, v in data["rates"].items()}
+            cache.set("fx_rates_cad", rates, 3600)
+            return rates
+    except Exception:
+        return None
+    return None
+
+
+def get_exchange_rates(user, currencies=None, amount=None, from_currency=None, to_currency=None, _ctx=None, **kwargs):
+    """Today's exchange rates, the same ones the app shows (sent with the chat
+    from the app), or fetched by the server if the app didn't send any."""
+    ctx = _ctx or {}
+    rates, source = ctx.get("rates"), "the app's live rates"
+    if not rates:
+        rates, source = _server_rates(), "live rates (open.er-api.com)"
+    if not rates:
+        return {"ok": False, "message": "Couldn't get exchange rates right now. Ask the user to open the app's "
+                                         "Dashboard (it loads today's rates) and try again."}
+    wanted = [c.upper() for c in (currencies or []) if isinstance(c, str)] or list(RATE_CURRENCIES)
+    out = []
+    for c in wanted:
+        r = rates.get(c)
+        if r:
+            out.append({"currency": c, "per_1_cad": round(r, 4), "cad_per_1": round(1 / r, 6)})
+    result = {"ok": True, "base": "CAD", "source": source, "as_of": ctx.get("rates_time") or "today", "rates": out}
+    if amount is not None and from_currency and to_currency:
+        f, t = from_currency.upper(), to_currency.upper()
+        rf, rt = (1.0 if f == "CAD" else rates.get(f)), (1.0 if t == "CAD" else rates.get(t))
+        if not rf or not rt:
+            return {**result, "ok": False, "message": f"No rate for {f if not rf else t}."}
+        value = Decimal(str(amount)) / Decimal(str(rf)) * Decimal(str(rt))
+        result["converted"] = {"amount": float(amount), "from": f, "to": t,
+                               "result": float(value.quantize(Decimal("0.01")))}
+    return result
+
+
 def calculate(user, expression, **kwargs):
     """Exact arithmetic for the assistant: + - * / and brackets on plain numbers.
     Its result counts as a verified amount, so totals and differences are allowed."""
@@ -1471,6 +1522,7 @@ TOOL_HANDLERS = {
     "get_daily_brief": get_daily_brief, "get_encouragement": get_encouragement,
     "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
+    "get_exchange_rates": get_exchange_rates,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -1789,6 +1841,25 @@ TOOL_SCHEMAS = [
                 "by": {"type": "string", "description": "Target month, YYYY-MM, e.g. '2027-01'."},
                 "monthly": {"type": "number", "description": "Total a month for these debts."},
                 "extra": {"type": "number", "description": "Amount a month on top of these debts' minimums."},
+            },
+        },
+    },
+    {
+        "name": "get_exchange_rates",
+        "description": (
+            "Today's exchange rates (the same live rates the app shows), with CAD as the base: for each currency "
+            "how many units 1 CAD buys and how many CAD 1 unit costs. Optionally converts an amount between two "
+            "currencies. Use it for any question about exchange rates or converting money (e.g. 'how much is "
+            "50,000 rupees in dollars?', 'what's the rupee rate today?'); never use rates from memory."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "currencies": {"type": "array", "items": {"type": "string"},
+                               "description": "Currency codes, e.g. ['INR', 'USD']. Leave out for the usual ones."},
+                "amount": {"type": "number", "description": "An amount to convert."},
+                "from_currency": {"type": "string", "description": "The amount's currency, e.g. 'INR'."},
+                "to_currency": {"type": "string", "description": "Convert into this currency, e.g. 'CAD'."},
             },
         },
     },

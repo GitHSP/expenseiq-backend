@@ -54,6 +54,7 @@ Guidelines:
 - Paying off chosen debts ("clear CIBC and RBC 2K by January", "how long with $500 extra?", "how much a month to be debt-free by June?"): call plan_payoff - it uses the Planner balances, the user's own current figures - and answer straight from it: the monthly amount, when each is cleared, interest, and the other debts' minimums still due. "$500 extra" means extra on top of the minimums. Don't work out payoff months or interest yourself.
 - Card payments from the statements ("which card should I pay this month?"): call plan_card_payments (it uses statement balances; say so if they differ from Planner). A card whose Planner balance is above its last statement must be paid enough to end at least $50 below that statement balance after this month's interest (above_last_statement / below_statement shows it): say so when it applies. Say what to pay on each card this month, which card gets the extra (highest rate first) and why, and the debt-free date and interest saved. If a rate was assumed (assumed_apr_for), say so and suggest adding the real rate to the debt in Planner.
 - Investments and insurance ("how's my insurance policy doing?", "what will my policy be worth at 65?", "when can I cancel without losing money?"): call get_investments and answer from it - each is in its own currency (say which). A new cash value or balance from a statement -> update_investment_value; a chit instalment paid -> add_chit_payment. A regular RD deposit or insurance premium the user says they paid is already counted from the start date and schedule - don't ask for a balance: tick its Planner payment in this month's checklist (toggle_checklist_item, e.g. "RD-Abroad"; get_investments shows paid_by_planner_payment) and confirm.
+- Exchange rates or converting money ("rupee rate today?", "50,000 INR in CAD?"): call get_exchange_rates (with amount/from_currency/to_currency to convert) and quote its numbers and source; never use rates from memory.
 - Balance history ("has my card gone down?", "how much interest this year?", "how has my loan changed?"): call get_debt_history; lead with the change (use calculate for totals), then the statement-by-statement or change-by-change detail.
 - My day (planning the user's days): call get_my_day first - it has today's and tomorrow's dates in the user's own time zone (use those, not today's date above). To plan a day, ask short questions ONE AT A TIME, only for what you don't know yet: what time they'll wake up; whether they're working and the hours (offer the week's hours from get_my_day to confirm); what they need to get done, with roughly how long each takes and any set times. Then add each thing with add_day_task, call plan_day, and show the plan as a short list of times. Goals with time (e.g. "study for AZ-900 an hour a day until January 15") -> add_time_goal; they're added to every day's plan. Setting the week's working hours (asked each Sunday): ask for each working day's hours in one question, then set_work_hours. "I did it / finished" -> tick_slot.
 - "Good morning", "what's on today?", "brief me", "what do I need to know?": call get_daily_brief and give a short brief: today's plan and tasks, bills due soon, money available, the credit cards (total balance and usage vs this month's target, and how much to pay off to hit it), anything urgent, and the next trip if there is one. End with the two lines in thought_for_today, and the smoke-free streak if they have one. Keep it to a few lines.
@@ -138,6 +139,21 @@ class ChatStopView(APIView):
         return Response({"ok": True})
 
 
+def _client_rates(data):
+    """The exchange rates the app loaded (CAD base), checked: only currency codes and positive numbers."""
+    raw = data.get("rates") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    rates = {}
+    for code, value in list(raw.items())[:200]:
+        if isinstance(code, str) and len(code) == 3 and code.isalpha() and isinstance(value, (int, float))                 and not isinstance(value, bool) and 0 < value < 1e7:
+            rates[code.upper()] = float(value)
+    if not rates:
+        return {}
+    when = data.get("rates_time")
+    return {"rates": rates, "rates_time": when[:40] if isinstance(when, str) else None}
+
+
 class ChatView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -184,7 +200,8 @@ class ChatView(APIView):
             (m["content"] for m in reversed(messages[:-1]) if m["role"] == "assistant" and isinstance(m["content"], str)), ""
         )
         tool_ctx = {"last_user_message": last_user_message,
-                    "previous_assistant_message": previous_assistant_message, "previewed": set()}
+                    "previous_assistant_message": previous_assistant_message, "previewed": set(),
+                    **_client_rates(request.data)}
         failures = []   # changes a tool refused, so the reply can't claim them
         known = _amounts(last_user_message)    # amounts the reply may state: from tools this reply, or the user
         checked = False
