@@ -416,3 +416,4 @@ from .citizen_models import Activity, Address, CitizenProfile, Stay, TravelDoc, 
 from .usage_plan import CardStrategy, UsageTarget  # noqa: E402,F401
 from .credit import CreditScore  # noqa: E402,F401
 from .widget import WidgetKey  # noqa: E402,F401
+from .well import WellCheckin, WellDay, WellPlan  # noqa: E402,F401

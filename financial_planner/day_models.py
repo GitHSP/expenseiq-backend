@@ -36,6 +36,7 @@ class TimeGoal(models.Model):
     minutes_per_day = models.PositiveSmallIntegerField(default=60)
     weekdays = models.JSONField(default=list)               # [0..6]; empty = every day
     deadline = models.DateField(null=True, blank=True)
+    starts = models.DateField(null=True, blank=True)        # planned from this day (None = straight away)
     when = models.CharField(max_length=10, choices=WHEN, default="any")
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

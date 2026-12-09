@@ -8,7 +8,8 @@ one thing also blocked on the server is Aurora, since it uses the AI credits.
 from django.conf import settings
 from django.db import models
 
-PAGES = ["day", "dashboard", "expenses", "analytics", "payments", "accounts", "investments", "activity", "citizen", "aurora"]
+PAGES = ["day", "dashboard", "expenses", "analytics", "payments", "accounts", "investments", "activity", "citizen", "aurora",
+         "wellness"]          # wellness: the private 8-week plan card in My day
 DEFAULT_PAGES = ["dashboard", "expenses", "payments", "analytics"]     # Aurora is off until the admin allows it
 
 

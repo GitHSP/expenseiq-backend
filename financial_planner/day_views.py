@@ -92,7 +92,7 @@ def work_on(user, d):
 
 
 def goal_today(goal, d):
-    if not goal.is_active or (goal.deadline and d > goal.deadline):
+    if not goal.is_active or (goal.deadline and d > goal.deadline) or (goal.starts and d < goal.starts):
         return False
     return not goal.weekdays or d.weekday() in goal.weekdays
 
@@ -228,6 +228,7 @@ def overview(user):
                     "evening_email": prof.evening_email},
         "week": {"start": monday(today).isoformat(), "days": this_week.days if this_week else None},
         "next_week": {"start": next_monday.isoformat(), "days": next_week.days if next_week else None},
+        "today_work": work_on(user, today),
         "tomorrow_work": work_on(user, tomorrow),
         "goals": [goal_json(g, today) for g in TimeGoal.objects.filter(user=user)],
         "tasks": [task_json(t) for t in DayTask.objects.filter(user=user, done=False).exclude(date__lt=today)[:50]],
