@@ -53,6 +53,13 @@ class IndiaTransfersTests(TestCase):
         self.assertTrue(march["one"]["from_balance"])
         self.assertEqual(march["one"]["send_on"], "2026-03-01")
 
+    def test_this_month_leaves_out_what_was_already_due_and_sends_today_when_tight(self):
+        out = india_transfers(self.user, date(2026, 3, 8), RATE)     # RD (5th) already due; phone due 10th
+        march = out["months"][0]
+        self.assertEqual([c["label"] for c in march["one"]["covers"]], ["Phone back home", "Study loan"])
+        self.assertEqual((march["one"]["send_on"], march["one"]["late"]), ("2026-03-08", True))
+        self.assertTrue(all(m["one"]["send_on"] for m in out["months"]))
+
     def test_api_uses_the_apps_rate(self):
         c = APIClient()
         c.force_authenticate(self.user)

@@ -86,9 +86,12 @@ def _send_on(pays, latest):
     return ok[-1] if ok else None
 
 
-def _transfer(items, pays, rate):
+def _transfer(items, pays, rate, today):
     latest = min(i["due"] for i in items) - timedelta(days=LEAD_DAYS)
     pay = _send_on(pays, latest)
+    late = pay is None                 # due within the next few days: send today, it may be tight
+    if late:
+        pay = (today, None)
     total = sum((i["amount"] for i in items), Decimal("0"))
     cad = (total / rate).quantize(Decimal("0.01")) if rate else None
     return {
@@ -99,18 +102,22 @@ def _transfer(items, pays, rate):
         "total_cad": str(cad) if cad is not None else None,
         "share": float((cad / pay[1]).quantize(Decimal("0.001"))) if cad is not None and pay and pay[1] else None,
         "from_balance": bool(pay and pay[1] is None),
+        "late": late,
         "covers": [{"label": i["label"], "amount": str(i["amount"]), "due": i["due"].isoformat()} for i in items],
     }
 
 
-def plan_month(items, pays, y, m, rate):
+def plan_month(items, pays, y, m, rate, today):
     last = monthrange(y, m)[1]
     dated = [{**i, "due": date(y, m, min(i["due_day"] or 1, last))} for i in items]
+    dated = [i for i in dated if i["due"] >= today]          # already due this month: assumed paid
+    if not dated:
+        return None
     dated.sort(key=lambda i: (i["due"], i["label"]))
-    one = _transfer(dated, pays, rate)
+    one = _transfer(dated, pays, rate, today)
     best = None
     for k in range(1, len(dated)):
-        a, b = _transfer(dated[:k], pays, rate), _transfer(dated[k:], pays, rate)
+        a, b = _transfer(dated[:k], pays, rate, today), _transfer(dated[k:], pays, rate, today)
         if not a["send_on"] or not b["send_on"] or a["send_on"] == b["send_on"]:
             continue
         # The most even split across the two paycheques.
@@ -121,12 +128,14 @@ def plan_month(items, pays, y, m, rate):
     if two and one["share"] is not None and Decimal(str(one["share"])) > SHARE_LIMIT:
         pick, why = "two", (f"One transfer would take {one['share']:.0%} of that paycheque; splitting it across two "
                             "paydays keeps enough for your other bills.")
+    elif one["late"]:
+        pick, why = "one", ("Something is due within a few days, so send today; it may arrive a day or two late. "
+                            "Next month there's time to send it on a payday.")
     elif two and one["share"] is None:
         pick, why = "one", "One transfer means one fee. Split it if that paycheque feels too tight."
     else:
         pick, why = "one", "One transfer covers everything, with one fee, and fits comfortably in that paycheque."
-    return {"month": f"{y}-{m:02d}", "one": one, "two": two, "recommended": pick if two or pick == "one" else "one",
-            "why": why if one["send_on"] else "There's no payday early enough for some of these: check your income in Set up."}
+    return {"month": f"{y}-{m:02d}", "one": one, "two": two, "recommended": pick, "why": why}
 
 
 def india_transfers(user, today, rate=None, months=2):
@@ -134,9 +143,8 @@ def india_transfers(user, today, rate=None, months=2):
     no_due = [i for i in items if not i["due_day"]]
     out_months = []
     y, m = today.year, today.month
-    # This month only if something is still to come far enough ahead; otherwise start next month.
-    if not any(i["due_day"] and date(y, m, min(i["due_day"], monthrange(y, m)[1])) - timedelta(days=LEAD_DAYS) >= today
-               for i in items):
+    # This month only if something is still to come; otherwise start next month.
+    if not any(i["due_day"] and date(y, m, min(i["due_day"], monthrange(y, m)[1])) >= today for i in items):
         y, m = _month_add(y, m, 1)
     for n in range(months):
         yy, mm = _month_add(y, m, n)
@@ -146,8 +154,9 @@ def india_transfers(user, today, rate=None, months=2):
         if not pays or pays[0][0] != today:
             pays = [(today, None)] + pays
         month_items = [i for i in items if i["due_day"]] + no_due
-        if month_items:
-            out_months.append(plan_month(month_items, pays, yy, mm, rate))
+        planned = plan_month(month_items, pays, yy, mm, rate, today) if month_items else None
+        if planned:
+            out_months.append(planned)
     total = sum((i["amount"] for i in items), Decimal("0"))
     return {
         "lead_days": LEAD_DAYS, "inr_per_cad": float(rate) if rate else None,
