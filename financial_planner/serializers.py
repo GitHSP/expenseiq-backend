@@ -106,7 +106,7 @@ class ChecklistItemSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'completed_at', 'recurring_item', 'paid_amount']
 
-    # Card and loan payments: 5 business days before the due date.
+    # Card and loan payments: a tip to pay 3 days before the due date.
     pay_by = serializers.SerializerMethodField()
 
     def get_pay_by(self, obj):

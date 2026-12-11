@@ -69,19 +69,75 @@ def _typed_balance(user, today):
             "pay_since": pay}
 
 
-def build_cashflow(user, days=60, balance=None, today=None):
+def pay_periods(events, opening, window_start, window_end):
+    """Paycheque by paycheque: the balance just before and after each pay lands, the
+    lowest and highest points until the next pay, and what's left just before it.
+    The first stretch (before the first payday in the range) comes first, with no pay.
+    Only the main paycheque (the income with the biggest single amount) starts a period;
+    tips and other income count as money in within it."""
+    periods, cur = [], None
+    incomes = [e for e in events if e["amount"] > 0]
+    main = max(incomes, key=lambda e: e["amount"])["source"] if incomes else None
+    is_pay = lambda e: e["amount"] > 0 and e["source"] == main
+
+    def open_period(when, pay, label, before):
+        return {"date": when, "pay": pay, "label": label, "before": before, "after": before + pay,
+                "lowest": before + pay, "lowest_date": when, "highest": before + pay, "highest_date": when,
+                "in": Decimal("0.00"), "out": Decimal("0.00"), "bills": 0}
+
+    running = opening
+    cur = open_period(window_start, Decimal("0.00"), None, opening)
+    i = 0
+    while i < len(events):
+        e = events[i]
+        if is_pay(e):
+            # Every pay landing on the same day starts one period.
+            j, pay, labels = i, Decimal("0.00"), []
+            while j < len(events) and events[j]["date"] == e["date"] and is_pay(events[j]):
+                pay += events[j]["amount"]
+                labels.append(events[j]["label"])
+                j += 1
+            if cur["label"] is not None or cur["bills"] or cur["in"] or cur["date"] != e["date"]:
+                cur["left"], cur["end"] = running, e["date"] - timedelta(days=1)
+                periods.append(cur)
+            cur = open_period(e["date"], pay, ", ".join(labels), running)
+            running += pay
+            i = j
+            continue
+        running += e["amount"]
+        if e["amount"] > 0:
+            cur["in"] += e["amount"]
+        else:
+            cur["out"] -= e["amount"]
+            cur["bills"] += 1
+        if running < cur["lowest"]:
+            cur["lowest"], cur["lowest_date"] = running, e["date"]
+        if running > cur["highest"]:
+            cur["highest"], cur["highest_date"] = running, e["date"]
+        i += 1
+    cur["left"], cur["end"] = running, window_end
+    periods.append(cur)
+    return [{**p, "date": p["date"].isoformat(), "end": p["end"].isoformat(), "lowest_date": p["lowest_date"].isoformat(),
+             "highest_date": p["highest_date"].isoformat(), "first": p["label"] is None}
+            for p in periods if p["label"] is not None or p["bills"] or p["in"]]
+
+
+def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None):
+    """The balance is only known today, so the run always starts today; `start`/`end`
+    pick the stretch to show (a start before today is treated as today)."""
     today = today or timezone.localdate()
-    end = today + timedelta(days=days)
+    end = end if end and end > today else today + timedelta(days=days)
+    window_start = min(max(start or today, today), end)
     statement_balance, as_of = _start_balance(user)
     # Today's balance: what the user enters here, else the one typed in from the
     # bank app, else the latest statement's.
     typed = _typed_balance(user, today) if balance is None else None
     if balance is not None:
-        start, source = balance, "entered"
+        opening_today, source = balance, "entered"
     elif typed:
-        start, source = typed["balance"], "typed"
+        opening_today, source = typed["balance"], "typed"
     else:
-        start, source = statement_balance or Decimal("0.00"), "statement"
+        opening_today, source = statement_balance or Decimal("0.00"), "statement"
 
     done = set()
     for item in ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=today.year, monthly_plan__month=today.month,
@@ -110,29 +166,42 @@ def build_cashflow(user, days=60, balance=None, today=None):
                 "amount": f["amount"] if income else -f["amount"],
                 "estimate": bool(rec is not None and (rec.average_from or rec.frequency == "varies")),
                 "no_due_day": not f["due_day"],
+                "source": rec.pk if rec is not None else f["label"],
             })
     # On the same day, pay arrives before bills go out.
     events.sort(key=lambda e: (e["date"], e["amount"] < 0, e["label"]))
 
-    running = start
-    lowest, lowest_date = start, today
-    first_short = None
-    money_in = money_out = Decimal("0.00")
+    # Run from today; the chosen stretch starts at window_start.
+    running = opening_today
     for e in events:
         running += e["amount"]
         e["balance"] = running
+    before = [e for e in events if e["date"] < window_start]
+    shown = [e for e in events if e["date"] >= window_start]
+    opening = before[-1]["balance"] if before else opening_today
+
+    lowest = highest = opening
+    lowest_date = highest_date = window_start
+    first_short = None
+    money_in = money_out = Decimal("0.00")
+    for e in shown:
         if e["amount"] > 0:
             money_in += e["amount"]
         else:
             money_out -= e["amount"]
-        if running < lowest:
-            lowest, lowest_date = running, e["date"]
-        if running < 0 and first_short is None:
-            first_short = {"date": e["date"].isoformat(), "label": e["label"], "balance": running}
+        if e["balance"] < lowest:
+            lowest, lowest_date = e["balance"], e["date"]
+        if e["balance"] > highest:
+            highest, highest_date = e["balance"], e["date"]
+        if e["balance"] < 0 and first_short is None:
+            first_short = {"date": e["date"].isoformat(), "label": e["label"], "balance": e["balance"]}
+    end_balance = shown[-1]["balance"] if shown else opening
 
     return {
-        "today": today.isoformat(), "end": end.isoformat(), "days": days,
-        "start_balance": start,
+        "today": today.isoformat(), "from": window_start.isoformat(), "end": end.isoformat(),
+        "days": (end - window_start).days,
+        "start_balance": opening_today,
+        "opening_balance": opening,
         "entered": balance is not None,
         "balance_source": source,
         "typed": None if not typed else {
@@ -141,9 +210,11 @@ def build_cashflow(user, days=60, balance=None, today=None):
         "statement_balance": statement_balance,
         "statement_date": as_of.isoformat() if as_of else None,
         "stale": source == "statement" and (as_of is None or (today - as_of).days > BUFFER_DAYS),
-        "end_balance": running,
+        "end_balance": end_balance,
         "money_in": money_in, "money_out": money_out,
         "lowest": lowest, "lowest_date": lowest_date.isoformat(),
+        "highest": highest, "highest_date": highest_date.isoformat(),
         "first_short": first_short,
-        "events": [{**e, "date": e["date"].isoformat()} for e in events],
+        "periods": pay_periods(shown, opening, window_start, end),
+        "events": [{**e, "date": e["date"].isoformat()} for e in shown],
     }

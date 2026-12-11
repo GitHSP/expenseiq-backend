@@ -6,7 +6,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from .models import Debt, RecurringItem
-from .paydates import before_payday, business_days_before, next_payday, pay_by
+from .paydates import before_payday, better_by, next_payday, pay_by
 from .services import get_or_create_month_plan
 
 
@@ -14,12 +14,11 @@ class PayDateTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="pd@example.com", email="pd@example.com", password="pw-12345678")
 
-    def test_five_business_days_skip_weekends(self):
-        self.assertEqual(business_days_before(date(2026, 12, 11)), date(2026, 12, 4))   # Fri -> Fri
-        self.assertEqual(business_days_before(date(2026, 12, 14)), date(2026, 12, 7))   # Mon -> Mon
-        self.assertEqual(business_days_before(date(2026, 12, 3)), date(2026, 11, 26))   # into last month
+    def test_cards_get_a_three_day_tip_and_bills_their_due_date(self):
+        self.assertEqual(better_by(date(2026, 12, 14)), date(2026, 12, 11))
+        self.assertEqual(better_by(date(2027, 1, 2)), date(2026, 12, 30))                # into last month
         self.assertEqual(pay_by("fixed_expense", 2026, 12, 11), date(2026, 12, 11))     # bills: the due date
-        self.assertEqual(pay_by("debt_min", 2026, 2, 30), business_days_before(date(2026, 2, 28)))
+        self.assertEqual(pay_by("debt_min", 2026, 2, 30), date(2026, 2, 25))
 
     def test_before_the_next_paycheque(self):
         RecurringItem.objects.create(user=self.user, label="Pay", amount=2000, category="income",
@@ -35,12 +34,9 @@ class PayDateTests(TestCase):
         r = before_payday(self.user, today)
         self.assertTrue(r["end_of_month"])
         labels = [i["label"] for i in r["items"]]
-        # Rent (Jan 1) is due on payday, not before; the Visa's January pay-by (Dec 30) is before it.
-        self.assertIn("Visa minimum payment", labels)
+        # Rent (Jan 1) is due on payday, not before; the Visa (due Jan 6) is after it.
         self.assertFalse(any(i["label"] == "Rent" and not i["this_month"] for i in r["items"]))
         self.assertTrue(any(i["label"] == "Rent" and i["this_month"] for i in r["items"]))     # December's, still unpaid
-        visa = next(i for i in r["items"] if i["label"] == "Visa minimum payment" and not i["this_month"])
-        self.assertEqual(visa["pay_by"], "2026-12-30")
         # December's unpaid Phone (Dec 20) counts too: not before today, but before the payday.
         self.assertIn("Phone", labels)
 
@@ -52,7 +48,7 @@ class PayDateTests(TestCase):
         client.force_authenticate(self.user)
         from .serializers import ChecklistItemSerializer
         item = plan.checklist_items.get(category="debt_min")
-        self.assertEqual(ChecklistItemSerializer(item).data["pay_by"], "2026-12-04")
+        self.assertEqual(ChecklistItemSerializer(item).data["pay_by"], "2026-12-08")
 
     def test_salary_paydays_follow_the_latest_deposit(self):
         from expenses.models import Account, Statement, StatementTransaction

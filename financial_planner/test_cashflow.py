@@ -32,6 +32,33 @@ class CashFlowTests(TestCase):
         self.assertEqual(out["money_out"], Decimal("625"))
         self.assertIsNone(out["first_short"])
 
+    def test_date_range_starts_from_the_balance_on_that_day(self):
+        out = self.run_flow(balance=Decimal("100"), start=date(2026, 3, 14), end=date(2026, 3, 31))
+        self.assertEqual(out["from"], "2026-03-14")
+        self.assertEqual(out["opening_balance"], Decimal("1100"))          # after the Mar 13 pay
+        self.assertEqual([e["label"] for e in out["events"]], ["Rent", "Pay (Mar 27)"])
+        self.assertEqual((out["lowest"], out["highest"]), (Decimal("475"), Decimal("1475")))
+        self.assertEqual(out["money_in"], Decimal("1000"))
+
+    def test_paycheque_by_paycheque(self):
+        RecurringItem.objects.create(user=self.user, label="Phone", amount=Decimal("80"), due_day=11,
+                                     category="fixed_expense")
+        out = self.run_flow(balance=Decimal("100"), end=date(2026, 3, 31))
+        first, p1, p2 = out["periods"]
+        self.assertTrue(first["first"])
+        self.assertEqual((first["left"], first["lowest"]), (Decimal("20"), Decimal("20")))
+        self.assertEqual((p1["date"], p1["before"], p1["after"]), ("2026-03-13", Decimal("20"), Decimal("1020")))
+        self.assertEqual((p1["left"], p1["lowest"], p1["highest"], p1["end"]),
+                         (Decimal("395"), Decimal("395"), Decimal("1020"), "2026-03-26"))
+        self.assertEqual((p2["before"], p2["after"], p2["left"]), (Decimal("395"), Decimal("1395"), Decimal("1395")))
+
+    def test_tips_dont_start_a_new_period(self):
+        RecurringItem.objects.create(user=self.user, label="Tips", amount=Decimal("50"), category="income",
+                                     frequency="weekly", anchor_date=date(2026, 3, 16))
+        out = self.run_flow(balance=Decimal("100"), end=date(2026, 3, 26))
+        self.assertEqual([p["label"] for p in out["periods"]], ["Pay (Mar 13)"])
+        self.assertEqual(out["periods"][0]["in"], Decimal("100"))          # tips on Mar 16 and 23
+
     def test_warns_at_the_first_shortfall(self):
         RecurringItem.objects.create(user=self.user, label="Phone", amount=Decimal("80"), due_day=11,
                                      category="fixed_expense")

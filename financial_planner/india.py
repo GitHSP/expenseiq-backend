@@ -89,9 +89,16 @@ def _send_on(pays, latest):
 def _transfer(items, pays, rate, today):
     latest = min(i["due"] for i in items) - timedelta(days=LEAD_DAYS)
     pay = _send_on(pays, latest)
-    late = pay is None                 # due within the next few days: send today, it may be tight
-    if late:
-        pay = (today, None)
+    late = False
+    if pay is None or pay[1] is None:
+        # No payday 3 days ahead: a payday still before the first due date beats sending from the balance
+        # (a fast transfer makes it); only with no such payday is it today, from the balance.
+        first_due = min(i["due"] for i in items)
+        payday = _send_on([p for p in pays if p[1] is not None], first_due - timedelta(days=1))
+        if payday:
+            pay, late = payday, payday[0] > latest
+        elif pay is None:
+            pay, late = (today, None), True
     total = sum((i["amount"] for i in items), Decimal("0"))
     cad = (total / rate).quantize(Decimal("0.01")) if rate else None
     return {
@@ -129,8 +136,8 @@ def plan_month(items, pays, y, m, rate, today):
         pick, why = "two", (f"One transfer would take {one['share']:.0%} of that paycheque; splitting it across two "
                             "paydays keeps enough for your other bills.")
     elif one["late"]:
-        pick, why = "one", ("Something is due within a few days, so send today; it may arrive a day or two late. "
-                            "Next month there's time to send it on a payday.")
+        pick, why = "one", ("It's tight: the payday is less than 3 days before the first due date, so use a fast "
+                            "transfer that day. Next month there's time to send it earlier.")
     elif two and one["share"] is None:
         pick, why = "one", "One transfer means one fee. Split it if that paycheque feels too tight."
     else:

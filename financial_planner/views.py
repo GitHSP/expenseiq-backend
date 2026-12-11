@@ -514,12 +514,13 @@ class BudgetDetailView(APIView):
 
 
 class CashFlowView(APIView):
-    """GET /api/fp/cash-flow/?days=60&balance=1200 - the bank balance day by day.
+    """GET /api/fp/cash-flow/?days=60&balance=1200[&from=&to=] - the bank balance day by day.
     balance (today's, in CAD) is optional; else the latest statements' balance."""
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         from .cashflow import build_cashflow
+        from datetime import date, timedelta
         try:
             days = min(max(int(request.query_params.get("days", 60)), 7), 180)
         except ValueError:
@@ -530,7 +531,18 @@ class CashFlowView(APIView):
                 balance = None
         except (KeyError, ArithmeticError):
             balance = None
-        return Response(build_cashflow(request.user, days=days, balance=balance))
+        start = end = None
+        try:
+            if request.query_params.get("from"):
+                start = date.fromisoformat(request.query_params["from"])
+            if request.query_params.get("to"):
+                end = date.fromisoformat(request.query_params["to"])
+        except ValueError:
+            start = end = None
+        today = timezone.localdate()
+        if end and (end - today).days > 366:
+            end = today + timedelta(days=366)
+        return Response(build_cashflow(request.user, days=days, balance=balance, start=start, end=end))
 
 
 class OutlookView(APIView):

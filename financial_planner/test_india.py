@@ -60,6 +60,12 @@ class IndiaTransfersTests(TestCase):
         self.assertEqual((march["one"]["send_on"], march["one"]["late"]), ("2026-03-08", True))
         self.assertTrue(all(m["one"]["send_on"] for m in out["months"]))
 
+    def test_a_payday_just_before_the_due_date_beats_sending_today(self):
+        out = india_transfers(self.user, date(2026, 3, 12), RATE)    # payday Fri Mar 13, loan due Mar 15
+        march = out["months"][0]
+        self.assertEqual((march["one"]["send_on"], march["one"]["late"], march["one"]["from_balance"]),
+                         ("2026-03-13", True, False))
+
     def test_api_uses_the_apps_rate(self):
         c = APIClient()
         c.force_authenticate(self.user)

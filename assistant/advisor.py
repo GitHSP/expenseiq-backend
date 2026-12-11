@@ -261,16 +261,16 @@ def get_alerts(user, as_of_month=None, **kwargs):
         if card["payment_due"] and card["minimum_payment"]:
             due = date.fromisoformat(card["payment_due"])
             paid = Decimal(card["paid_since"]) + _ticked_since(a, card["statement_end"])
-            # Two weeks ahead: the pay-by date is about a week before the due date.
+            # Two weeks ahead.
             if date.today() <= due <= date.today() + timedelta(days=14) and paid < Decimal(card["minimum_payment"]):
-                from financial_planner.paydates import business_days_before
-                by = business_days_before(due)
+                from financial_planner.paydates import better_by
+                by = better_by(due)
                 planned = _planned_payment(a)
                 plan_part = (f"pay ${_money(planned)} (your plan; the bank's minimum is ${card['minimum_payment']})"
                              if planned and planned > Decimal(card["minimum_payment"]) else f"${card['minimum_payment']} minimum")
-                alerts.append({"type": "payment_due", "severity": "danger" if by <= date.today() else "warning",
-                               "title": f"{a.name}: {plan_part}, due {due:%b} {due.day}, pay by {by:%b} {by.day}",
-                               "detail": f"Pay at least 5 business days early so it posts in time. No payment of at least "
+                alerts.append({"type": "payment_due", "severity": "danger" if due <= date.today() else "warning",
+                               "title": f"{a.name}: {plan_part}, due {due:%b} {due.day}",
+                               "detail": f"Better to pay by {by:%b} {by.day}, 3 days early, so it posts in time. No payment of at least "
                                          f"the minimum found since the {card['statement_end']} statement.",
                                "pay_by": by.isoformat(), "minimum": card["minimum_payment"],
                                "planned": _money(planned) if planned else None})

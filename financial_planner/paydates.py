@@ -1,8 +1,8 @@
 """
 Dates for paying on time.
 
-Card payments: pay at least 5 business days before the due date, so the
-payment has posted by then (weekends skipped; holidays aren't known).
+Every payment shows its exact due date. Card and loan payments also get a tip:
+better to pay 3 days before, so the payment has posted by the due date.
 
 Before the next paycheque: what has to be paid between now and the next
 payday, from this month's unpaid payments and next month's plan.
@@ -11,16 +11,13 @@ from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 
-BUSINESS_DAYS = 5
+EARLY_DAYS = 3
 DEBT_CATEGORIES = ("debt_min", "debt_extra")
 
 
-def business_days_before(d, n=BUSINESS_DAYS):
-    while n:
-        d -= timedelta(days=1)
-        if d.weekday() < 5:
-            n -= 1
-    return d
+def better_by(due):
+    """The suggested day to pay a card or loan: 3 days before it's due."""
+    return due - timedelta(days=EARLY_DAYS)
 
 
 def due_date(year, month, day):
@@ -28,12 +25,12 @@ def due_date(year, month, day):
 
 
 def pay_by(category, year, month, day):
-    """The date to pay by: 5 business days early for a card or loan payment,
-    the due date for anything else."""
+    """The suggested date to pay by: 3 days before the due date for a card or
+    loan payment (a tip, not a rule), the due date for anything else."""
     d = due_date(year, month, day)
     if d is None:
         return None
-    return business_days_before(d) if category in DEBT_CATEGORIES else d
+    return better_by(d) if category in DEBT_CATEGORIES else d
 
 
 def next_payday(user, today):
@@ -59,7 +56,7 @@ def next_payday(user, today):
 
 def before_payday(user, today):
     """What has to be paid before the next paycheque: this month's unpaid
-    payments and next month's planned ones whose pay-by date comes first."""
+    payments and next month's planned ones due before it."""
     from .models import MonthlyPlan
     from .services import preview_next_month
     payday = next_payday(user, today)
@@ -70,16 +67,18 @@ def before_payday(user, today):
     if plan:
         for i in plan.checklist_items.filter(is_completed=False).exclude(category="income"):
             when = pay_by(i.category, today.year, today.month, i.due_day)
-            if when and when < payday and i.amount:
+            due = due_date(today.year, today.month, i.due_day)
+            if due and due < payday and i.amount:
                 rows.append({"label": i.label, "amount": i.amount, "pay_by": when, "due": due_date(today.year, today.month, i.due_day),
                              "category": i.category, "this_month": True})
     nxt = preview_next_month(user, today)
     for r in nxt["payments"]:
         when = pay_by(r["category"], nxt["year"], nxt["month"], r["due_day"])
-        if when and when < payday and r["amount"]:
+        due = due_date(nxt["year"], nxt["month"], r["due_day"])
+        if due and due < payday and r["amount"]:
             rows.append({"label": r["label"], "amount": r["amount"], "pay_by": when, "due": due_date(nxt["year"], nxt["month"], r["due_day"]),
                          "category": r["category"], "this_month": False})
-    rows.sort(key=lambda r: r["pay_by"])
+    rows.sort(key=lambda r: r["due"])
     total = sum((Decimal(r["amount"]) for r in rows), Decimal("0.00"))
     return {
         "payday": payday.isoformat(),

@@ -102,7 +102,7 @@ def get_upcoming_payments(user, **kwargs):
             "amount": str(item.amount) if item.amount is not None else None,
             "category": item.category,
             "due_day": item.due_day,
-            "pay_by": by.isoformat() if by else None,
+            "better_to_pay_by": by.isoformat() if by and item.category in ("debt_min", "debt_extra") else None,
             "paid": item.is_completed,
             "paid_amount": str(item.paid_amount) if item.paid_amount is not None else None,
             "overdue": bool(not item.is_completed and by and by < today),
@@ -1332,7 +1332,7 @@ def set_card_usage_plan(user, targets=None, step_down=None, strategy=None, **kwa
 
 def get_before_payday(user, **kwargs):
     """What has to be paid before the next paycheque (card payments by their
-    pay-by date, 5 business days early), and what's in the bank."""
+    due date), and what's in the bank."""
     from financial_planner.day_views import local_now
     from financial_planner.paydates import before_payday
     out = {"ok": True, **before_payday(user, local_now(user).date())}
@@ -1648,7 +1648,7 @@ TOOL_SCHEMAS = [
     {
         "name": "get_before_payday",
         "description": ("What has to be paid before the next paycheque: this month's unpaid payments and next month's "
-                        "planned ones, card payments by their pay-by date (5 business days before the due date), the "
+                        "planned ones, card payments by their due date, the "
                         "total, the payday, and the bank's available money. Use for 'what do I need before payday', "
                         "'can I cover next month's bills', and near the end of the month."),
         "input_schema": {"type": "object", "properties": {}},
@@ -2063,7 +2063,7 @@ TOOL_SCHEMAS = [
         "name": "get_upcoming_payments",
         "description": (
             "This month's Planner payments, paid and unpaid (overdue ones too): label, amount (what the plan "
-            "says to pay), category, due day, pay-by date, paid, paid amount, overdue, linked debt and the "
+            "says to pay), category, due day, better_to_pay_by (cards and loans: a tip, 3 days before the due day), paid, paid amount, overdue, linked debt and the "
             "card's bank minimum. Use it to say what's paid and what's left."
         ),
         "input_schema": {"type": "object", "properties": {}},
