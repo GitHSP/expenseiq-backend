@@ -135,10 +135,18 @@ class RecurringItemSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'label', 'amount', 'original_amount', 'original_currency', 'due_day', 'category',
             'frequency', 'anchor_date', 'average_from', 'average_of', 'debt',
-            'is_auto_debit', 'paid_by_card', 'is_active', 'notes',
+            'is_auto_debit', 'paid_by_card', 'is_active', 'ends_on', 'last_payment', 'notes',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'average_of', 'created_at', 'updated_at']
+
+    # The last payment: ends_on, or the linked RD/chit/insurance's last payment.
+    last_payment = serializers.SerializerMethodField()
+
+    def get_last_payment(self, obj):
+        from .services import recurring_end
+        d = recurring_end(obj)
+        return d.isoformat() if d else None
 
     def validate(self, attrs):
         frequency = attrs.get("frequency", getattr(self.instance, "frequency", "monthly"))

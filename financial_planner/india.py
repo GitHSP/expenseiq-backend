@@ -24,7 +24,8 @@ def _month_add(y, m, n):
 
 def rupee_payments(user, today):
     """[{label, amount (INR), due_day or None, kind}] for everything paid monthly in rupees."""
-    from .investments import summarize
+    from .investments import last_payment_date, summarize
+    from .services import recurring_end
     from .models import Debt, Investment, RecurringItem
     out, linked_rec = [], set()
     for inv in Investment.objects.filter(user=user, is_active=True, currency="INR").select_related("recurring_item"):
@@ -51,18 +52,22 @@ def rupee_payments(user, today):
         # same day each month as the start date.
         due_day = inv.recurring_item.due_day if inv.recurring_item and inv.recurring_item.due_day else None
         out.append({"label": inv.name, "amount": amount, "kind": inv.kind,
-                    "due_day": due_day or (inv.start_date.day if inv.start_date else None)})
+                    "due_day": due_day or (inv.start_date.day if inv.start_date else None),
+                    "ends": min([d for d in (last_payment_date(inv), inv.recurring_item and recurring_end(inv.recurring_item)) if d],
+                                default=None)})
     debts_with_rec = set()
     for rec in RecurringItem.objects.filter(user=user, is_active=True, original_currency="INR").exclude(category="income"):
         if rec.debt_id:
             debts_with_rec.add(rec.debt_id)
         if rec.id in linked_rec or rec.frequency != "monthly" or rec.original_amount is None:
             continue
-        out.append({"label": rec.label, "amount": Decimal(rec.original_amount), "kind": "bill", "due_day": rec.due_day})
+        out.append({"label": rec.label, "amount": Decimal(rec.original_amount), "kind": "bill", "due_day": rec.due_day,
+                    "ends": recurring_end(rec)})
     for d in Debt.objects.filter(user=user, is_active=True, original_currency="INR", current_balance__gt=0):
         if d.id in debts_with_rec or d.original_minimum_payment is None:
             continue
-        out.append({"label": d.name, "amount": Decimal(d.original_minimum_payment), "kind": "loan", "due_day": d.due_day})
+        out.append({"label": d.name, "amount": Decimal(d.original_minimum_payment), "kind": "loan", "due_day": d.due_day,
+                    "ends": None})
     return sorted(out, key=lambda r: (r["due_day"] or 0, r["label"]))
 
 
@@ -163,7 +168,9 @@ def india_transfers(user, today, rate=None, months=2):
         pays = [p for p in pays if p[0] >= today]
         if not pays or pays[0][0] != today:
             pays = [(today, None)] + pays
-        month_items = [i for i in items if i["due_day"]] + no_due
+        # Something whose last payment was in an earlier month isn't sent any more.
+        month_items = [i for i in [i for i in items if i["due_day"]] + no_due
+                       if not i["ends"] or (yy, mm) <= (i["ends"].year, i["ends"].month)]
         planned = plan_month(month_items, pays, yy, mm, rate, today) if month_items else None
         if planned:
             out_months.append(planned)

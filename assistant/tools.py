@@ -510,11 +510,17 @@ def list_recurring_payments(user, **kwargs):
 
 
 def add_recurring_payment(user, label, amount, due_day=None, category="fixed_expense",
-                          is_auto_debit=False, notes="", frequency="monthly", anchor_date=None, **kwargs):
+                          is_auto_debit=False, notes="", frequency="monthly", anchor_date=None, ends_on=None, **kwargs):
     try:
         amt = _to_decimal(amount)
     except ValueError as e:
         return {"ok": False, "message": str(e)}
+    ends = None
+    if ends_on:
+        try:
+            ends = datetime.strptime(str(ends_on)[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return {"ok": False, "message": "ends_on must be a date like 2027-02-13."}
     if frequency not in ("monthly", "biweekly", "weekly", "varies"):
         frequency = "monthly"
     anchor = None
@@ -529,7 +535,7 @@ def add_recurring_payment(user, label, amount, due_day=None, category="fixed_exp
     item = RecurringItem.objects.create(
         user=user, label=label, amount=amt, due_day=due_day,
         category=category if category in RECURRING_CATEGORIES else "fixed_expense",
-        is_auto_debit=bool(is_auto_debit), notes=notes or "", frequency=frequency, anchor_date=anchor,
+        is_auto_debit=bool(is_auto_debit), notes=notes or "", frequency=frequency, anchor_date=anchor, ends_on=ends,
     )
     sync_current_month(user)
     how = {"monthly": "every month", "biweekly": "every 2 weeks", "weekly": "every week",
@@ -543,7 +549,7 @@ def add_recurring_payment(user, label, amount, due_day=None, category="fixed_exp
 
 def update_recurring_payment(user, label, new_label=None, amount=None, due_day=None,
                              category=None, is_auto_debit=None, is_active=None,
-                             notes=None, **kwargs):
+                             notes=None, ends_on=None, **kwargs):
     item, error = _find_one(RecurringItem.objects.filter(user=user), "label", label, "recurring payment")
     if error:
         return {"ok": False, "message": error}
@@ -566,12 +572,23 @@ def update_recurring_payment(user, label, new_label=None, amount=None, due_day=N
         item.is_active = bool(is_active)
     if notes is not None:
         item.notes = notes
+    if ends_on is not None:
+        if ends_on in ("", "none", "never"):
+            item.ends_on = None
+        else:
+            try:
+                item.ends_on = datetime.strptime(str(ends_on)[:10], "%Y-%m-%d").date()
+            except ValueError:
+                return {"ok": False, "message": "ends_on must be a date like 2027-02-13, or 'never'."}
     item.save()
     sync_current_month(user)
+    from financial_planner.services import recurring_end
+    last = recurring_end(item)
 
     return {
         "ok": True,
-        "message": f"Updated recurring payment '{item.label}' — ${item.amount}{'' if item.is_active else ' (paused)'}.",
+        "message": (f"Updated recurring payment '{item.label}' — ${item.amount}{'' if item.is_active else ' (paused)'}"
+                    + (f"; last payment {last:%b} {last.day}, {last.year}." if last else ".")),
         "recurring_payment": RecurringItemSerializer(item).data,
     }
 
@@ -2490,6 +2507,7 @@ TOOL_SCHEMAS = [
                 "due_day": {"type": "integer", "description": "Day of the month it's due/received (1-31)."},
                 "category": {"type": "string", "enum": RECURRING_CATEGORIES, "description": "income for income sources; auto_debit for automatic withdrawals; transfer for money transfers; temp_payment for payments that will end; otherwise fixed_expense."},
                 "is_auto_debit": {"type": "boolean", "description": "True if it's withdrawn automatically."},
+                "ends_on": {"type": "string", "description": "YYYY-MM-DD: the last payment, for one that stops (a subscription, a set number of EMIs)."},
                 "notes": {"type": "string"},
             },
             "required": ["label", "amount"],
@@ -2497,7 +2515,10 @@ TOOL_SCHEMAS = [
     },
     {
         "name": "update_recurring_payment",
-        "description": "Change a recurring monthly payment/income (found by matching its label). Set is_active false to pause it.",
+        "description": ("Change a recurring monthly payment/income (found by matching its label). Set is_active false to "
+                        "pause it. ends_on (YYYY-MM-DD) is the last payment: nothing after it in the Planner or cash flow "
+                        "('never' clears it). A payment linked to an RD, chit or insurance stops after that's last payment "
+                        "on its own; last_payment in the result shows it."),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -2508,6 +2529,7 @@ TOOL_SCHEMAS = [
                 "category": {"type": "string", "enum": RECURRING_CATEGORIES},
                 "is_auto_debit": {"type": "boolean"},
                 "is_active": {"type": "boolean"},
+                "ends_on": {"type": "string", "description": "YYYY-MM-DD last payment, or 'never'"},
                 "notes": {"type": "string"},
             },
             "required": ["label"],

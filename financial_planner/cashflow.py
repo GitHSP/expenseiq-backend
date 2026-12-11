@@ -11,7 +11,7 @@ from decimal import Decimal
 from django.utils import timezone
 
 from .models import ChecklistItem
-from .services import _desired_items, _generated_key, projected_balances
+from .services import _desired_items, _generated_key, projected_balances, recurring_end
 
 AVALANCHE_SUFFIX = "EXTRA avalanche payment (all surplus)"   # services._desired_items' leftover row
 
@@ -223,6 +223,10 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
             debt = f.get("linked_debt")
             final = bool(debt is not None and not income and debt.debt_type != "credit_card"
                          and f["amount"] > 0 and f["amount"] >= debt.current_balance)
+            if rec is not None and not income and not final:
+                # A payment that stops (its own end date, or its RD/chit/insurance's last one).
+                ends = recurring_end(rec)
+                final = bool(ends and (y, m) == (ends.year, ends.month))
             events.append({
                 "final": final,
                 "date": when, "label": f["label"], "category": f["category"],

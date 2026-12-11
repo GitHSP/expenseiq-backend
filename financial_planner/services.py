@@ -184,6 +184,19 @@ def projected_balances(user, today=None):
     return out
 
 
+def recurring_end(rec):
+    """The last day a recurring payment is due: its own ends_on, or the last
+    payment of the RD, chit or insurance it pays for (whichever comes first)."""
+    from .investments import last_payment_date
+    ends = [rec.ends_on] if rec.ends_on else []
+    for inv in rec.investments.all():
+        if inv.is_active:
+            d = last_payment_date(inv)
+            if d:
+                ends.append(d)
+    return min(ends) if ends else None
+
+
 def _desired_items(user, year=None, month=None, balances=None):
     """Return [(key, fields)] for everything this month's checklist should contain.
     `balances` ({debt_id: balance}) plans from projected balances instead of
@@ -209,7 +222,10 @@ def _desired_items(user, year=None, month=None, balances=None):
         )))
 
     paid_by_recurring = set()      # debts whose payment is a recurring item
-    for rec in RecurringItem.objects.filter(user=user, is_active=True).select_related("debt"):
+    for rec in RecurringItem.objects.filter(user=user, is_active=True).select_related("debt").prefetch_related("investments"):
+        ends = recurring_end(rec)
+        if ends and year and month and (year, month) > (ends.year, ends.month):
+            continue                                       # ended: nothing more to pay
         common = dict(amount=rec.amount, original_amount=rec.original_amount,
                       original_currency=rec.original_currency, category=rec.category,
                       is_auto_debit=rec.is_auto_debit, recurring_item=rec)
@@ -229,6 +245,8 @@ def _desired_items(user, year=None, month=None, balances=None):
         if rec.frequency in ("weekly", "biweekly") and year and month:
             # One item per payday that month (2 or 3 for biweekly).
             for d in paydays(rec, year, month):
+                if ends and d > ends:
+                    continue
                 desired.append((("recurring", rec.id, d.day), dict(
                     label=f"{rec.label} ({d:%b} {d.day})", due_day=d.day, **common)))
             continue

@@ -208,6 +208,9 @@ class RecurringItem(models.Model):
     is_auto_debit = models.BooleanField(default=False)
     paid_by_card = models.BooleanField(default=False)      # doesn't leave the bank on its date
     is_active = models.BooleanField(default=True)
+    # The last day it's paid (a subscription or EMI that stops): no payment after it.
+    # A payment linked to an RD, chit or insurance also stops after that's last payment.
+    ends_on = models.DateField(null=True, blank=True)
     notes = models.TextField(blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)

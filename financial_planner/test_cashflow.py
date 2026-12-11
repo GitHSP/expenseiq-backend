@@ -92,6 +92,26 @@ class CashFlowTests(TestCase):
         # 60 in March, the last 40 in April, then nothing.
         self.assertEqual(emi, [("2026-03-20", Decimal("-60"), False), ("2026-04-20", Decimal("-40"), True)])
 
+    def test_a_payment_linked_to_an_rd_stops_after_its_last_deposit(self):
+        from .models import Investment
+        rec = RecurringItem.objects.create(user=self.user, label="RD deposit", amount=Decimal("100"), due_day=13,
+                                           category="temp_payment")
+        Investment.objects.create(user=self.user, kind="rd", name="Bank RD", currency="INR", start_date=date(2025, 6, 28),
+                                  payment=Decimal("7000"), rate=Decimal("7"), months=12, recurring_item=rec)
+        out = self.run_flow(balance=Decimal("100"), end=date(2026, 8, 31))
+        rd = [(e["date"], e["final"]) for e in out["events"] if e["label"] == "RD deposit"]
+        # Deposits Jun 2025 .. May 2026 (12); matures Jun 28, 2026: the Planner's last is May 13.
+        self.assertEqual(rd, [("2026-03-13", False), ("2026-04-13", False), ("2026-05-13", True)])
+        from .serializers import RecurringItemSerializer
+        self.assertEqual(RecurringItemSerializer(rec).data["last_payment"], "2026-05-28")
+
+    def test_a_recurring_payment_with_an_end_date(self):
+        RecurringItem.objects.create(user=self.user, label="Streaming", amount=Decimal("15"), due_day=20,
+                                     ends_on=date(2026, 4, 30))
+        out = self.run_flow(balance=Decimal("100"), end=date(2026, 6, 30))
+        self.assertEqual([(e["date"], e["final"]) for e in out["events"] if e["label"] == "Streaming"],
+                         [("2026-03-20", False), ("2026-04-20", True)])
+
     def test_tips_dont_start_a_new_period(self):
         RecurringItem.objects.create(user=self.user, label="Tips", amount=Decimal("50"), category="income",
                                      frequency="weekly", anchor_date=date(2026, 3, 16))

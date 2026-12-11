@@ -43,6 +43,24 @@ def add_months(d, n):
     return date(y, m, min(d.day, monthrange(y, m)[1]))
 
 
+def last_payment_date(inv):
+    """When the last premium, instalment or deposit is due, or None (no end known)."""
+    n = inv.months or 0
+    if inv.kind == "rd" and n:
+        step = STEP_DAYS.get(inv.payment_frequency)
+        if not step:
+            return add_months(inv.start_date, n - 1)
+        maturity = add_months(inv.start_date, n)
+        k = max(((maturity - inv.start_date).days - 1) // step, 0)
+        return inv.start_date + timedelta(days=step * k)
+    if inv.kind == "chit" and n:
+        return add_months(inv.start_date, n - 1)
+    if inv.kind == "insurance" and inv.paying_years:
+        months_per = 12 // PER_YEAR.get(inv.payment_frequency, 12)
+        return add_months(inv.start_date, inv.paying_years * 12 - months_per)
+    return None
+
+
 def summarize(inv, today=None):
     today = today or date.today()
     fn = {"insurance": _insurance, "rd": _rd, "chit": _chit, "fd": _fd}[inv.kind]
