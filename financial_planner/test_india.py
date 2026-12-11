@@ -66,6 +66,12 @@ class IndiaTransfersTests(TestCase):
         self.assertEqual((march["one"]["send_on"], march["one"]["late"], march["one"]["from_balance"]),
                          ("2026-03-13", True, False))
 
+    def test_an_unlinked_rd_is_due_on_its_start_day(self):
+        Investment.objects.create(user=self.user, kind="rd", name="Second RD", currency="INR", start_date=date(2025, 6, 11),
+                                  payment=Decimal("5000"), rate=Decimal("7"), term_years=5)
+        rows = {r["label"]: r for r in india_transfers(self.user, date(2026, 3, 1), RATE)["payments"]}
+        self.assertEqual(rows["Second RD"]["due_day"], 11)
+
     def test_api_uses_the_apps_rate(self):
         c = APIClient()
         c.force_authenticate(self.user)

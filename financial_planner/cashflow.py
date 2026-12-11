@@ -122,7 +122,24 @@ def pay_periods(events, opening, window_start, window_end):
             for p in periods if p["label"] is not None or p["bills"] or p["in"]]
 
 
-def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None):
+def add_safe_to_spend(periods, keep=Decimal("0.00")):
+    """How much of each period can be spent while every later low point still stays
+    at or above `keep`. Spending carries forward, so period k may use what's new:
+    cap_k = the lowest of (low - keep) from k to the end, and safe_k = cap_k - cap_(k-1)."""
+    caps, run = [], None
+    for p in reversed(periods):
+        room = Decimal(p["lowest"]) - keep
+        run = room if run is None else min(run, room)
+        caps.append(max(run, Decimal("0.00")))
+    caps.reverse()
+    prev = Decimal("0.00")
+    for p, cap in zip(periods, caps):
+        p["safe"] = max(cap - prev, Decimal("0.00"))
+        prev = max(prev, cap)
+    return periods
+
+
+def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None, keep=None):
     """The balance is only known today, so the run always starts today; `start`/`end`
     pick the stretch to show (a start before today is treated as today)."""
     today = today or timezone.localdate()
@@ -215,6 +232,7 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
         "lowest": lowest, "lowest_date": lowest_date.isoformat(),
         "highest": highest, "highest_date": highest_date.isoformat(),
         "first_short": first_short,
-        "periods": pay_periods(shown, opening, window_start, end),
+        "keep": keep or Decimal("0.00"),
+        "periods": add_safe_to_spend(pay_periods(shown, opening, window_start, end), keep or Decimal("0.00")),
         "events": [{**e, "date": e["date"].isoformat()} for e in shown],
     }

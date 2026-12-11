@@ -47,8 +47,11 @@ def rupee_payments(user, today):
             continue
         if inv.recurring_item_id:
             linked_rec.add(inv.recurring_item_id)
+        # The Planner's due day if it's linked there; otherwise the deposit falls on the
+        # same day each month as the start date.
+        due_day = inv.recurring_item.due_day if inv.recurring_item and inv.recurring_item.due_day else None
         out.append({"label": inv.name, "amount": amount, "kind": inv.kind,
-                    "due_day": inv.recurring_item.due_day if inv.recurring_item else None})
+                    "due_day": due_day or (inv.start_date.day if inv.start_date else None)})
     debts_with_rec = set()
     for rec in RecurringItem.objects.filter(user=user, is_active=True, original_currency="INR").exclude(category="income"):
         if rec.debt_id:

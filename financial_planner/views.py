@@ -542,7 +542,13 @@ class CashFlowView(APIView):
         today = timezone.localdate()
         if end and (end - today).days > 366:
             end = today + timedelta(days=366)
-        return Response(build_cashflow(request.user, days=days, balance=balance, start=start, end=end))
+        try:
+            keep = Decimal(request.query_params["keep"]).quantize(Decimal("0.01"))
+            if not keep.is_finite() or keep < 0 or keep >= 10 ** 9:
+                keep = None
+        except (KeyError, ArithmeticError):
+            keep = None
+        return Response(build_cashflow(request.user, days=days, balance=balance, start=start, end=end, keep=keep))
 
 
 class OutlookView(APIView):

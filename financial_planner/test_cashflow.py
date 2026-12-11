@@ -52,6 +52,15 @@ class CashFlowTests(TestCase):
                          (Decimal("395"), Decimal("395"), Decimal("1020"), "2026-03-26"))
         self.assertEqual((p2["before"], p2["after"], p2["left"]), (Decimal("395"), Decimal("1395"), Decimal("1395")))
 
+    def test_safe_to_spend_after_each_paycheque(self):
+        RecurringItem.objects.create(user=self.user, label="Phone", amount=Decimal("80"), due_day=11,
+                                     category="fixed_expense")
+        out = self.run_flow(balance=Decimal("100"), end=date(2026, 3, 31))
+        # Lows: 20 before the first pay, 395 after it, 1395 after the second.
+        self.assertEqual([p["safe"] for p in out["periods"]], [Decimal("20"), Decimal("375"), Decimal("1000")])
+        kept = self.run_flow(balance=Decimal("100"), end=date(2026, 3, 31), keep=Decimal("100"))
+        self.assertEqual([p["safe"] for p in kept["periods"]], [Decimal("0"), Decimal("295"), Decimal("1000")])
+
     def test_tips_dont_start_a_new_period(self):
         RecurringItem.objects.create(user=self.user, label="Tips", amount=Decimal("50"), category="income",
                                      frequency="weekly", anchor_date=date(2026, 3, 16))
