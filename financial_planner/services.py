@@ -132,9 +132,12 @@ def paydays(rec, year, month):
     first, last = _date(year, month, 1), _date(year, month, monthrange(year, month)[1])
     k = -((rec.anchor_date - first).days // step)          # first k with anchor + k*step >= first
     d = rec.anchor_date + timedelta(days=k * step)
+    # Pay: the anchor is any known payday (counted both ways). A bill or a
+    # transfer: the anchor is its first payment, so nothing comes before it.
+    start = first if getattr(rec, "category", "income") == "income" else max(first, rec.anchor_date)
     out = []
     while d <= last:
-        if d >= first:
+        if d >= start:
             out.append(d)
         d += timedelta(days=step)
     return out
@@ -251,6 +254,16 @@ def _desired_items(user, year=None, month=None, balances=None):
                 desired.append((("recurring", rec.id, d.day), dict(
                     label=f"{rec.label} ({d:%b} {d.day})", due_day=d.day, **common)))
             continue
+        step = RecurringItem.MONTH_STEP.get(rec.frequency)
+        if step:
+            # Every 3/6/12 months from its first payment: only in those months.
+            a = rec.anchor_date
+            if not (year and month and a):
+                continue
+            gap = (year - a.year) * 12 + month - a.month
+            if gap < 0 or gap % step:
+                continue
+            due_day = due_day or a.day
         label = f"{rec.label} (estimate)" if rec.frequency == "varies" else rec.label
         desired.append((("recurring", rec.id), dict(label=label, due_day=due_day, **common)))
 

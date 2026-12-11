@@ -351,7 +351,12 @@ class InvestmentListCreateView(generics.ListCreateAPIView):
         return Investment.objects.filter(user=self.request.user).prefetch_related("payments")
 
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        # A Planner payment is made for it unless one was picked or planner_payment is "none".
+        from .investments import sync_planner_payment
+        inv = serializer.save(user=self.request.user)
+        sync_planner_payment(inv, create=self.request.data.get("planner_payment", "auto") == "auto"
+                             and inv.recurring_item_id is None)
+        sync_current_month(self.request.user)
 
 
 class InvestmentDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -360,6 +365,27 @@ class InvestmentDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def get_queryset(self):
         return Investment.objects.filter(user=self.request.user).prefetch_related("payments")
+
+    def perform_update(self, serializer):
+        # Its Planner payment follows the amount, currency, day and how often; closing it stops it.
+        from .investments import sync_planner_payment
+        keys = ("payment", "currency", "payment_frequency", "start_date", "is_active", "recurring_item_id")
+        before = {k: getattr(serializer.instance, k) for k in keys}
+        inv = serializer.save()
+        create = self.request.data.get("planner_payment") == "auto" and inv.recurring_item_id is None
+        # Only when what's paid changed (a chit's real instalment can differ; a notes edit leaves it).
+        if create or any(getattr(inv, k) != v for k, v in before.items()):
+            sync_planner_payment(inv, create=create)
+        sync_current_month(self.request.user)
+
+    def perform_destroy(self, instance):
+        # The payment that paid it stops (kept, paused, in case it's wanted again).
+        rec = instance.recurring_item
+        instance.delete()
+        if rec is not None and rec.is_active:
+            rec.is_active = False
+            rec.save(update_fields=["is_active", "updated_at"])
+        sync_current_month(self.request.user)
 
 
 class InvestmentPaymentView(APIView):

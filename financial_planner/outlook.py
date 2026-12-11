@@ -30,7 +30,7 @@ from .models import Debt, EmergencyFund, Investment, RecurringItem
 
 MAX_MONTHS = 600                      # 50 years: past this it's "not at this pace"
 MIN_CARD_PRINCIPAL = 10.0             # a card's minimum always pays off at least this
-PER_MONTH = {"weekly": 52 / 12, "biweekly": 26 / 12}
+PER_MONTH = {"weekly": 52 / 12, "biweekly": 26 / 12, "quarterly": 1 / 3, "halfyear": 1 / 6, "yearly": 1 / 12}
 # Pay counts only what lands every month (2 bi-weekly, 4 weekly); the extra
 # paycheques a couple of months a year are a bonus, not planned on.
 PAY_PER_MONTH = {"weekly": 4, "biweekly": 2}

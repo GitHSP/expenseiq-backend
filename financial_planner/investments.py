@@ -43,6 +43,54 @@ def add_months(d, n):
     return date(y, m, min(d.day, monthrange(y, m)[1]))
 
 
+# How an investment's payments repeat in the Planner.
+PLANNER_FREQUENCY = {"monthly": "monthly", "weekly": "weekly", "biweekly": "biweekly",
+                     "quarterly": "quarterly", "half_yearly": "halfyear", "yearly": "yearly"}
+
+
+def sync_planner_payment(inv, create=False):
+    """Keep the Planner payment that pays this investment in step with it:
+    created (create=True) for an RD, chit or insurance with a payment; amount,
+    currency, how often and the day follow the investment; stopped when the
+    investment is closed. FDs are paid once, so they get none. Returns the item."""
+    from .fx import current_rates
+    from .models import RecurringItem
+    rec = inv.recurring_item
+    if not inv.is_active:
+        if rec is not None and rec.is_active:
+            rec.is_active = False
+            rec.save(update_fields=["is_active", "updated_at"])
+        return rec
+    pay = Decimal(inv.payment or 0)
+    if inv.kind == "fd" or pay <= 0 or (rec is None and not create):
+        return rec
+    if inv.currency == "CAD":
+        cad, original, code = pay, None, ""
+    else:
+        rate = current_rates(inv.user).get(inv.currency)
+        if not rate:
+            return rec                       # no rate yet: can't put a CAD amount on it
+        cad, original, code = _money(pay / Decimal(str(rate))), pay, inv.currency
+    freq = PLANNER_FREQUENCY.get(inv.payment_frequency, "monthly")
+    fields = dict(amount=_money(cad), original_amount=original, original_currency=code, frequency=freq,
+                  anchor_date=inv.start_date if freq != "monthly" else None,
+                  due_day=inv.start_date.day if freq not in ("weekly", "biweekly") else None)
+    if rec is None:
+        rec = RecurringItem.objects.create(
+            user=inv.user, label=inv.name, is_auto_debit=False,
+            category="fixed_expense" if inv.kind == "insurance" else "transfer", **fields)
+        inv.recurring_item = rec
+        inv.save(update_fields=["recurring_item", "updated_at"])
+    else:
+        changed = [k for k, v in fields.items() if getattr(rec, k) != v]
+        if changed:
+            for k in changed:
+                setattr(rec, k, fields[k])
+            rec._originals_given = True
+            rec.save()
+    return rec
+
+
 def last_payment_date(inv):
     """When the last premium, instalment or deposit is due, or None (no end known)."""
     n = inv.months or 0

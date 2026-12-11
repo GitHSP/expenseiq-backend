@@ -315,7 +315,8 @@ def extra(user, q, today):
 def recurring(user, q, today):
     """Planned recurring payments and income, a month's worth (every 2 weeks = 26 a year)."""
     from financial_planner.models import Debt, RecurringItem
-    per_month = {"monthly": Decimal(1), "varies": Decimal(1), "biweekly": Decimal(26) / 12, "weekly": Decimal(52) / 12}
+    per_month = {"monthly": Decimal(1), "varies": Decimal(1), "biweekly": Decimal(26) / 12, "weekly": Decimal(52) / 12,
+                 "quarterly": Decimal(1) / 3, "halfyear": Decimal(1) / 6, "yearly": Decimal(1) / 12}
     items = list(RecurringItem.objects.filter(user=user, is_active=True))
     if not items:
         return "You haven't added any recurring payments yet. Add them in Planner → Recurring."
@@ -324,6 +325,8 @@ def recurring(user, q, today):
         m = i.amount * per_month.get(i.frequency, Decimal(1))
         when = (f"every 2 weeks, ≈ {money(m)}/month" if i.frequency == "biweekly"
                 else f"weekly, ≈ {money(m)}/month" if i.frequency == "weekly"
+                else f"{i.get_frequency_display().lower()} from {i.anchor_date:%b} {i.anchor_date.day}, ≈ {money(m)}/month"
+                if i.frequency in RecurringItem.MONTH_STEP and i.anchor_date
                 else f"day {i.due_day}" if i.due_day else "no due day")
         return m, f"• {i.label}: {money(i.amount)} ({when})" + (" · by card" if i.paid_by_card else "")
 

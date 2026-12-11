@@ -194,7 +194,12 @@ class RecurringItem(models.Model):
         ("biweekly", "Every 2 weeks"),
         ("weekly",   "Weekly"),
         ("varies",   "Varies (monthly estimate)"),
+        ("quarterly", "Every 3 months"),
+        ("halfyear",  "Every 6 months"),
+        ("yearly",    "Yearly"),
     ]
+    # Months between payments for the ones that skip months (counted from anchor_date, the first).
+    MONTH_STEP = {"quarterly": 3, "halfyear": 6, "yearly": 12}
     frequency   = models.CharField(max_length=10, choices=FREQUENCY_CHOICES, default="monthly")
     anchor_date = models.DateField(null=True, blank=True)
     # Pay or a bill that changes every time (hourly work, utilities): words from

@@ -112,6 +112,15 @@ class CashFlowTests(TestCase):
         self.assertEqual([(e["date"], e["final"]) for e in out["events"] if e["label"] == "Streaming"],
                          [("2026-03-20", False), ("2026-04-20", True)])
 
+    def test_a_biweekly_bill_starts_on_its_first_payment(self):
+        from .services import paydays
+        bill = RecurringItem.objects.create(user=self.user, label="Savings plan", amount=Decimal("25"),
+                                            category="auto_debit", frequency="biweekly", anchor_date=date(2026, 3, 16))
+        self.assertEqual(paydays(bill, 2026, 3), [date(2026, 3, 16), date(2026, 3, 30)])     # not Mar 2
+        pay = RecurringItem.objects.create(user=self.user, label="Job", amount=Decimal("1000"),
+                                           category="income", frequency="biweekly", anchor_date=date(2026, 3, 16))
+        self.assertEqual(paydays(pay, 2026, 3)[0], date(2026, 3, 2))                         # pay counts both ways
+
     def test_tips_dont_start_a_new_period(self):
         RecurringItem.objects.create(user=self.user, label="Tips", amount=Decimal("50"), category="income",
                                      frequency="weekly", anchor_date=date(2026, 3, 16))

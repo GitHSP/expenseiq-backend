@@ -410,3 +410,50 @@ class SavingsOverviewTests(TestCase):
         self.assertAlmostEqual(float(fd["at"]["20"]), 50000 * 1.06 ** ((date(2046, 12, 5) - date(2026, 12, 5)).days / 365), places=0)
         self.assertIn("interest reinvested", fd["note"])
         self.assertIsNone(fd["at_saving"])
+
+
+class InvestmentPlannerPaymentTests(TestCase):
+    """Adding an RD, chit or insurance makes its Planner payment; edits follow; closing stops it."""
+
+    def setUp(self):
+        from unittest import mock
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from .fx import save_rates
+        self.user = get_user_model().objects.create_user(email="ip@example.test", username="ip", password="x-Test-12345")
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+        save_rates({"INR": 62.5}, self.user)
+        p = mock.patch("financial_planner.fx._fetch")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def add(self, **kw):
+        data = {"kind": "rd", "name": "Home RD", "currency": "INR", "start_date": "2026-03-16", "payment": "6250",
+                "rate": "7", "months": 12, **kw}
+        res = self.api.post("/api/fp/investments/", data, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        return Investment.objects.get(pk=res.data["id"])
+
+    def test_rd_gets_a_monthly_planner_payment_in_its_own_currency(self):
+        inv = self.add()
+        rec = inv.recurring_item
+        self.assertEqual((rec.label, rec.amount, rec.original_amount, rec.original_currency, rec.due_day, rec.frequency),
+                         ("Home RD", Decimal("100.00"), Decimal("6250.00"), "INR", 16, "monthly"))
+
+    def test_none_and_fd_get_no_planner_payment(self):
+        self.assertIsNone(self.add(planner_payment="none").recurring_item)
+        self.assertIsNone(self.add(kind="fd", name="Home FD").recurring_item)
+
+    def test_yearly_premium_only_in_its_month_and_edits_follow(self):
+        from .services import _desired_items
+        inv = self.add(kind="insurance", name="Policy", payment="12500", payment_frequency="yearly", start_date="2025-06-05",
+                       paying_years=10)
+        keys = lambda y, m: [k for k, _ in _desired_items(self.user, y, m)[0] if k[:2] == ("recurring", inv.recurring_item_id)]
+        self.assertEqual((keys(2026, 6), keys(2026, 7)), ([("recurring", inv.recurring_item_id)], []))
+        self.api.patch(f"/api/fp/investments/{inv.id}/", {"payment": "25000"}, format="json")
+        inv.recurring_item.refresh_from_db()
+        self.assertEqual(inv.recurring_item.amount, Decimal("400.00"))
+        self.api.patch(f"/api/fp/investments/{inv.id}/", {"is_active": False}, format="json")
+        inv.recurring_item.refresh_from_db()
+        self.assertFalse(inv.recurring_item.is_active)

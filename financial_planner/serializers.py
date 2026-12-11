@@ -153,6 +153,8 @@ class RecurringItemSerializer(serializers.ModelSerializer):
         anchor = attrs.get("anchor_date", getattr(self.instance, "anchor_date", None))
         if frequency in ("weekly", "biweekly") and not anchor:
             raise serializers.ValidationError({"anchor_date": "Give one recent payday so the paydays can be worked out."})
+        if frequency in RecurringItem.MONTH_STEP and not anchor:
+            raise serializers.ValidationError({"anchor_date": "Give the date of the first payment."})
         return clean_original(attrs, self.instance)
 
     def validate_due_day(self, value):
