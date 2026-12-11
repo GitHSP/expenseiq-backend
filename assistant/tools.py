@@ -1581,7 +1581,10 @@ def get_cash_flow(user, from_date=None, to_date=None, days=None, keep_at_least=N
     }
     if include_days:
         result["days"] = [{"date": e["date"], "label": e["label"], "amount": money(e["amount"]),
-                           "balance": money(e["balance"])} for e in out["events"][:200]]
+                           "balance": money(e["balance"]), "last_payment": e.get("final", False)}
+                          for e in out["events"][:200]]
+    result["loans_ending"] = [{"label": e["label"], "date": e["date"], "amount": money(-e["amount"])}
+                              for e in out["events"] if e.get("final")]
     return result
 
 

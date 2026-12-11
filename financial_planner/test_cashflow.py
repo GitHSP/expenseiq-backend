@@ -82,6 +82,16 @@ class CashFlowTests(TestCase):
         self.assertEqual(first(short)["lowest"], Decimal("475"))
         self.assertEqual([p["date"] for p in short["periods"]], ["2026-03-13"])
 
+    def test_an_emis_last_payment_is_marked(self):
+        Debt.objects.create(user=self.user, name="Phone EMI", debt_type="loan", current_balance=Decimal("100"),
+                            annual_interest_rate=Decimal("0"), minimum_payment=Decimal("60"), due_day=20)
+        from .services import get_or_create_month_plan
+        get_or_create_month_plan(self.user, 2026, 3)
+        out = self.run_flow(balance=Decimal("100"), end=date(2026, 5, 31))
+        emi = [(e["date"], e["amount"], e["final"]) for e in out["events"] if e["label"].startswith("Phone EMI")]
+        # 60 in March, the last 40 in April, then nothing.
+        self.assertEqual(emi, [("2026-03-20", Decimal("-60"), False), ("2026-04-20", Decimal("-40"), True)])
+
     def test_tips_dont_start_a_new_period(self):
         RecurringItem.objects.create(user=self.user, label="Tips", amount=Decimal("50"), category="income",
                                      frequency="weekly", anchor_date=date(2026, 3, 16))

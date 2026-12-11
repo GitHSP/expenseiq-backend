@@ -218,7 +218,13 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
             if when < today or when > horizon:
                 continue
             income = f["category"] == "income"
+            # A loan or EMI's last payment: it clears what's left (from this month's
+            # balance, or the projected one for later months). Cards aren't "ending".
+            debt = f.get("linked_debt")
+            final = bool(debt is not None and not income and debt.debt_type != "credit_card"
+                         and f["amount"] > 0 and f["amount"] >= debt.current_balance)
             events.append({
+                "final": final,
                 "date": when, "label": f["label"], "category": f["category"],
                 "amount": f["amount"] if income else -f["amount"],
                 "estimate": bool(rec is not None and (rec.average_from or rec.frequency == "varies")),
