@@ -217,3 +217,25 @@ class VaryingBillTests(TestCase):
         refresh_average_pay(self.user)
         bill.refresh_from_db()
         self.assertEqual(bill.amount, Decimal("32.50"))
+
+
+class EmergencyFundLinkTests(TestCase):
+    """RDs that make up the emergency fund: balance and contribution come from them."""
+
+    def test_linked_rds_set_the_fund_and_drop_the_separate_transfer(self):
+        from django.contrib.auth import get_user_model
+        from .investments import emergency_fund
+        from .models import EmergencyFund, Investment
+        from .services import _desired_items
+        user = get_user_model().objects.create_user(email="ef@example.test", username="ef", password="x-Test-12345")
+        EmergencyFund.objects.create(user=user, current_balance=Decimal("0"), target_amount=Decimal("5000"),
+                                     monthly_contribution=Decimal("100"))
+        self.assertIn(("savings",), [k for k, _ in _desired_items(user, 2026, 3)[0]])
+        for name in ("Bank A RD", "Bank B RD"):
+            Investment.objects.create(user=user, kind="rd", name=name, currency="CAD", start_date=date(2026, 1, 1),
+                                      payment=Decimal("200"), rate=Decimal("0"), months=12, in_emergency_fund=True)
+        fund, linked = emergency_fund(user, today=date(2026, 3, 15))
+        self.assertEqual(len(linked), 2)
+        self.assertEqual(fund.current_balance, Decimal("1200.00"))       # 3 deposits each, no interest
+        self.assertEqual(fund.monthly_contribution, Decimal("400.00"))
+        self.assertNotIn(("savings",), [k for k, _ in _desired_items(user, 2026, 3)[0]])

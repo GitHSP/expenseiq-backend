@@ -307,7 +307,8 @@ def _actions(user, debts, avg, pace_budget, pace, more, today):
         add("info", f"{d['name']}'s minimum barely moves the balance",
             "About {part} of its minimum pays down the balance each month; the rest is interest.",
             part=d["principal"])
-    fund = EmergencyFund.objects.filter(user=user).first()
+    from .investments import emergency_fund
+    fund = emergency_fund(user)[0]
     if fund and not fund.is_funded and fund.target_amount:
         add("info", "Your emergency fund isn't full yet", "It has {have} of its {goal} goal.",
             have=float(fund.current_balance), goal=float(fund.target_amount))
@@ -353,8 +354,10 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
     bill_rows = [(r.label, float(r.amount) * PER_MONTH.get(r.frequency, 1))
                  for r in active.exclude(category="income") if r.debt_id is None or r.debt_id not in owing]
     bills = sum(amount for _, amount in bill_rows)
-    fund = EmergencyFund.objects.filter(user=user).first()
-    savings = float(fund.monthly_contribution) if fund and not fund.is_funded else 0.0
+    from .investments import emergency_fund
+    fund, linked = emergency_fund(user, today)
+    # Linked RDs' deposits are already among the bills.
+    savings = float(fund.monthly_contribution) if fund and not fund.is_funded and not linked else 0.0
     planner_pay = planned_pay
     planner_budget = for_chosen(planner_pay - bills - savings)
 

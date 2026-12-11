@@ -419,6 +419,56 @@ def _monthly_income(user, today):
                 RecurringItem.objects.filter(user=user, category="income", is_active=True)), Decimal(0))
 
 
+def _to_cad(amount, currency, rates):
+    if currency == "CAD":
+        return amount
+    rate = (rates or {}).get(currency)
+    return (amount / Decimal(str(rate))) if rate else None
+
+
+def emergency_fund(user, today=None):
+    """The user's emergency fund, kept in step with the RDs/FDs/savings linked to
+    it: balance = what they're worth now (in CAD), monthly contribution = their
+    deposits a month. Returns (fund, linked list); linked is [] when none are.
+    fund is None when there's no fund and nothing linked."""
+    from django.core.cache import cache
+    from .models import EmergencyFund, Investment
+    fund = EmergencyFund.objects.filter(user=user).first()
+    invs = list(Investment.objects.filter(user=user, is_active=True, in_emergency_fund=True).prefetch_related("payments"))
+    if not invs:
+        return fund, []
+    if fund is None:
+        fund = EmergencyFund.objects.create(user=user)
+    rates = cache.get("fx_rates_cad") or {}
+    today = today or date.today()
+    linked, balance, monthly = [], Decimal("0.00"), Decimal("0.00")
+    for inv in invs:
+        s = summarize(inv, today)
+        worth = _to_cad(Decimal(str(s["value_now"])), inv.currency, rates)
+        per_month = Decimal("0.00")
+        if inv.kind == "rd" and not s.get("matured") and s.get("payments_left") != 0:
+            step = STEP_DAYS.get(inv.payment_frequency)
+            per_month = Decimal(inv.payment) * (Decimal(365) / step / 12 if step else 1)
+        per_month = _to_cad(per_month, inv.currency, rates)
+        balance += worth or 0
+        monthly += per_month or 0
+        linked.append({"id": inv.id, "name": inv.name, "kind": inv.kind, "currency": inv.currency,
+                       "value_now": s["value_now"], "value_cad": str(_money(worth)) if worth is not None else None,
+                       "per_month_cad": str(_money(per_month)) if per_month is not None else None})
+    balance, monthly = _money(balance), _money(monthly)
+    if (fund.current_balance, fund.monthly_contribution) != (balance, monthly):
+        fund.current_balance, fund.monthly_contribution = balance, monthly
+        fund.save(update_fields=["current_balance", "monthly_contribution", "updated_at"])
+    return fund, linked
+
+
+def fund_is_linked(user):
+    """True when RDs/FDs make up the emergency fund (their deposits already are
+    the contribution, so no separate "Emergency savings" transfer is planned)."""
+    from .models import Investment
+    return Investment.objects.filter(user=user, is_active=True, in_emergency_fund=True).exists()
+
+
 def savings_overview(user, today=None):
     """What goes into savings each month, in each one's own currency: the
     emergency fund, RDs and chits in full, and for insurance only the part of
@@ -430,7 +480,7 @@ def savings_overview(user, today=None):
     today = today or date.today()
     contributions, savings, long_term = [], [], []
     fund = EmergencyFund.objects.filter(user=user).first()
-    if fund and not fund.is_funded and fund.monthly_contribution > 0:
+    if fund and not fund.is_funded and fund.monthly_contribution > 0 and not fund_is_linked(user):
         contributions.append({"name": "Emergency fund", "kind": "emergency", "provider": "", "currency": "CAD",
                               "per_month": str(_money(fund.monthly_contribution)), "payment": str(_money(fund.monthly_contribution)),
                               "frequency": "monthly", "ends": None})

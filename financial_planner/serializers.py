@@ -208,7 +208,7 @@ class InvestmentSerializer(serializers.ModelSerializer):
             'current_value', 'current_value_date', 'maturity_value', 'yearly_cost', 'surrender_charge', 'plan',
             'months', 'chit_value', 'prized', 'prized_date', 'prize_amount',
             'deposit_where', 'deposit_amount', 'deposit_rate', 'deposit_start',
-            'compounding', 'interest_payout', 'is_active', 'notes', 'payments', 'summary',
+            'compounding', 'interest_payout', 'is_active', 'in_emergency_fund', 'notes', 'payments', 'summary',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']

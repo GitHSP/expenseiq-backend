@@ -214,7 +214,8 @@ def _desired_items(user, year=None, month=None, balances=None):
         fund = EmergencyFund.objects.get(user=user)
     except EmergencyFund.DoesNotExist:
         fund = None
-    if fund and not fund.is_funded and fund.monthly_contribution > 0:
+    from .investments import fund_is_linked
+    if fund and not fund.is_funded and fund.monthly_contribution > 0 and not fund_is_linked(user):
         desired.append((("savings",), dict(
             label="Emergency Savings — transfer FIRST on pay day",
             amount=fund.monthly_contribution, due_day=1,

@@ -130,18 +130,39 @@ class RecurringItemDetailView(generics.RetrieveUpdateDestroyAPIView):
 class EmergencyFundView(APIView):
     permission_classes = [IsAuthenticated]
 
+    def _out(self, user):
+        from .investments import emergency_fund
+        EmergencyFund.objects.get_or_create(user=user)
+        fund, linked = emergency_fund(user)
+        choices = [{"id": i.id, "name": i.name, "kind": i.kind, "currency": i.currency, "linked": i.in_emergency_fund}
+                   for i in Investment.objects.filter(user=user, is_active=True, kind__in=("rd", "fd"))]
+        return {**EmergencyFundSerializer(fund).data, "linked": linked, "can_link": choices}
+
     def get(self, request):
-        # Get or create singleton
-        fund, _ = EmergencyFund.objects.get_or_create(user=request.user)
-        return Response(EmergencyFundSerializer(fund).data)
+        return Response(self._out(request.user))
 
     def patch(self, request):
         fund, _ = EmergencyFund.objects.get_or_create(user=request.user)
-        serializer = EmergencyFundSerializer(fund, data=request.data, partial=True)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        if "linked_ids" in request.data:
+            # Which RDs/FDs make up the fund (any others are unlinked).
+            try:
+                ids = {int(i) for i in (request.data.get("linked_ids") or [])}
+            except (TypeError, ValueError):
+                return Response({"linked_ids": ["A list of investment ids."]}, status=status.HTTP_400_BAD_REQUEST)
+            mine = Investment.objects.filter(user=request.user)
+            mine.filter(id__in=ids, kind__in=("rd", "fd")).update(in_emergency_fund=True)
+            mine.exclude(id__in=ids).update(in_emergency_fund=False)
+            sync_current_month(request.user)
+        data = {k: v for k, v in request.data.items() if k != "linked_ids"}
+        from .investments import fund_is_linked
+        if fund_is_linked(request.user):
+            data.pop("current_balance", None)          # comes from the linked accounts
+            data.pop("monthly_contribution", None)
+        serializer = EmergencyFundSerializer(fund, data=data, partial=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        serializer.save()
+        return Response(self._out(request.user))
 
 
 # ─────────────────────────────────────────────

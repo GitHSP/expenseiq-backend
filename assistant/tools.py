@@ -157,15 +157,14 @@ def get_financial_summary(user, **kwargs):
     ]
     total_debt = sum((d.current_balance for d in debts), Decimal("0.00"))
 
-    try:
-        fund = EmergencyFund.objects.get(user=user)
-        fund_data = {
-            "current_balance": str(fund.current_balance),
-            "target_amount": str(fund.target_amount),
-            "is_funded": fund.is_funded,
-        }
-    except EmergencyFund.DoesNotExist:
-        fund_data = None
+    from financial_planner.investments import emergency_fund
+    fund, linked = emergency_fund(user)
+    fund_data = {
+        "current_balance": str(fund.current_balance),
+        "target_amount": str(fund.target_amount),
+        "is_funded": fund.is_funded,
+        "made_up_of": [l["name"] for l in linked] or None,
+    } if fund else None
 
     plan = MonthlyPlan.objects.filter(user=user, year=today.year, month=today.month).first()
     if plan:
@@ -603,8 +602,26 @@ def delete_recurring_payment(user, label, **kwargs):
 
 
 def update_emergency_fund(user, current_balance=None, add_amount=None,
-                           target_amount=None, monthly_contribution=None, **kwargs):
-    fund, _ = EmergencyFund.objects.get_or_create(user=user)
+                           target_amount=None, monthly_contribution=None, link=None, unlink=None, **kwargs):
+    from financial_planner.investments import emergency_fund
+    from financial_planner.models import Investment
+    changed = []
+    for names, on in ((link, True), (unlink, False)):
+        for name in ([names] if isinstance(names, str) else (names or [])):
+            inv, error = _find_one(Investment.objects.filter(user=user, is_active=True, kind__in=("rd", "fd")),
+                                   "name", name, "RD or FD")
+            if error:
+                return {"ok": False, "message": error}
+            inv.in_emergency_fund = on
+            inv.save(update_fields=["in_emergency_fund", "updated_at"])
+            changed.append(inv.name)
+    if changed:
+        sync_current_month(user)
+    EmergencyFund.objects.get_or_create(user=user)
+    fund, linked = emergency_fund(user)
+    if linked and (current_balance is not None or add_amount is not None or monthly_contribution is not None):
+        return {"ok": False, "message": ("The emergency fund is made up of " + ", ".join(l["name"] for l in linked)
+                                         + ": its balance and monthly amount come from them. Unlink them to set it by hand.")}
 
     try:
         if add_amount is not None:
@@ -622,10 +639,13 @@ def update_emergency_fund(user, current_balance=None, add_amount=None,
 
     fund.save()
 
+    fund, linked = emergency_fund(user)
     return {
         "ok": True,
-        "message": f"Emergency fund is now ${fund.current_balance} of ${fund.target_amount}.",
+        "message": f"Emergency fund is now ${fund.current_balance} of ${fund.target_amount}."
+                   + (f" Made up of: {', '.join(l['name'] for l in linked)}." if linked else ""),
         "emergency_fund": EmergencyFundSerializer(fund).data,
+        "linked": linked,
     }
 
 
@@ -2412,7 +2432,8 @@ TOOL_SCHEMAS = [
         "name": "update_emergency_fund",
         "description": (
             "Update the user's emergency fund. Use add_amount for a relative change "
-            "(\"I put $50 into savings\"), or current_balance to set it outright."
+            "(\"I put $50 into savings\"), or current_balance to set it outright. link / unlink name RDs or FDs "
+            "that make up the fund: then its balance is what they're worth now and their deposits are the monthly amount."
         ),
         "input_schema": {
             "type": "object",
@@ -2421,6 +2442,8 @@ TOOL_SCHEMAS = [
                 "current_balance": {"type": "number", "description": "Set the balance directly."},
                 "target_amount": {"type": "number", "description": "Update the savings goal."},
                 "monthly_contribution": {"type": "number"},
+                "link": {"type": "array", "items": {"type": "string"}, "description": "RD/FD names to make part of the fund"},
+                "unlink": {"type": "array", "items": {"type": "string"}, "description": "RD/FD names to take out of it"},
             },
         },
     },

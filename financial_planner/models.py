@@ -350,6 +350,9 @@ class Investment(models.Model):
     interest_payout = models.CharField(max_length=10, choices=PAYOUT_CHOICES, blank=True, default="")
 
     is_active  = models.BooleanField(default=True)
+    # Counts as the emergency fund: the fund's balance is what these are worth now,
+    # and their own deposits are its monthly contribution.
+    in_emergency_fund = models.BooleanField(default=False)
     notes      = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
