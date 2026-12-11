@@ -11,7 +11,7 @@ from decimal import Decimal
 from django.utils import timezone
 
 from .models import ChecklistItem
-from .services import _desired_items, _generated_key
+from .services import _desired_items, _generated_key, projected_balances
 
 BUFFER_DAYS = 45          # statements older than this make the starting balance a guess
 
@@ -33,6 +33,20 @@ def _start_balance(user):
             total += st.new_balance
             as_of = max(as_of, st.period_end) if as_of else st.period_end
     return (total, as_of) if found else (None, None)
+
+
+def _roll_forward(user, balances, desired):
+    """Card and loan balances a month on: less that month's planned payments, plus a
+    month of interest (as the Planner plans the month after next)."""
+    from .models import Debt
+    out = {}
+    for d in Debt.objects.filter(user=user, is_active=True, id__in=list(balances)):
+        paid = sum((f["amount"] for key, f in desired
+                    if key[0] != "debt_extra" and f.get("linked_debt") is not None and f["linked_debt"].id == d.id),
+                   Decimal("0.00"))
+        b = max(balances[d.id] - paid, Decimal("0.00"))
+        out[d.id] = (b + (b * d.monthly_interest_rate).quantize(Decimal("0.01"))) if d.annual_interest_rate > 0 else b
+    return out
 
 
 def _pay_since(user, after, today):
@@ -162,8 +176,14 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
         done.add(_generated_key(item))
 
     events = []
+    # Later months plan cards from their balances after this month's payments, the
+    # same as the Planner's next-month view, so a payment isn't counted twice.
+    balances, prev = None, None
     for y, m in _months(today, end):
-        desired, _ = _desired_items(user, y, m)
+        if (y, m) != (today.year, today.month):
+            balances = projected_balances(user, today) if balances is None else _roll_forward(user, balances, prev)
+        desired, _ = _desired_items(user, y, m, balances)
+        prev = desired
         last = monthrange(y, m)[1]
         for key, f in desired:
             if key[0] == "debt_extra":

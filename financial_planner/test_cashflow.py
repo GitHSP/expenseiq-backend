@@ -61,6 +61,16 @@ class CashFlowTests(TestCase):
         kept = self.run_flow(balance=Decimal("100"), end=date(2026, 3, 31), keep=Decimal("100"))
         self.assertEqual([p["safe"] for p in kept["periods"]], [Decimal("0"), Decimal("295"), Decimal("1000")])
 
+    def test_next_month_plans_from_the_balance_after_this_months_payment(self):
+        from .services import get_or_create_month_plan
+        Debt.objects.create(user=self.user, name="Loan", debt_type="loan", current_balance=Decimal("100"),
+                            annual_interest_rate=Decimal("0"), minimum_payment=Decimal("80"), due_day=20)
+        get_or_create_month_plan(self.user, 2026, 3)
+        out = self.run_flow(balance=Decimal("100"), end=date(2026, 4, 30))
+        loan = [(e["date"], e["amount"]) for e in out["events"] if e["label"].startswith("Loan")]
+        # March pays 80 of the 100; April asks only for the 20 left, not 80 again.
+        self.assertEqual(loan, [("2026-03-20", Decimal("-80")), ("2026-04-20", Decimal("-20"))])
+
     def test_tips_dont_start_a_new_period(self):
         RecurringItem.objects.create(user=self.user, label="Tips", amount=Decimal("50"), category="income",
                                      frequency="weekly", anchor_date=date(2026, 3, 16))
