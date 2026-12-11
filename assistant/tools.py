@@ -746,24 +746,11 @@ def rollover_month(user, **kwargs):
 RATE_CURRENCIES = ("USD", "GBP", "EUR", "AUD", "INR", "AED")
 
 
-def _server_rates():
-    """Rates with CAD as the base, fetched by the server (cached an hour), or None."""
-    from django.core.cache import cache
-    rates = cache.get("fx_rates_cad")
-    if rates:
-        return rates
-    try:
-        import json as _json
-        from urllib.request import urlopen
-        with urlopen("https://open.er-api.com/v6/latest/CAD", timeout=6) as res:
-            data = _json.loads(res.read().decode("utf-8"))
-        if data.get("result") == "success":
-            rates = {k: float(v) for k, v in data["rates"].items()}
-            cache.set("fx_rates_cad", rates, 3600)
-            return rates
-    except Exception:
-        return None
-    return None
+def _server_rates(user=None):
+    """The app's shared rates (CAD base): the same ones every page uses, or None."""
+    from financial_planner.fx import current_rates
+    rates = current_rates(user)
+    return rates if len(rates) > 1 else None
 
 
 def get_exchange_rates(user, currencies=None, amount=None, from_currency=None, to_currency=None, _ctx=None, **kwargs):
@@ -772,7 +759,7 @@ def get_exchange_rates(user, currencies=None, amount=None, from_currency=None, t
     ctx = _ctx or {}
     rates, source = ctx.get("rates"), "the app's live rates"
     if not rates:
-        rates, source = _server_rates(), "live rates (open.er-api.com)"
+        rates, source = _server_rates(user), "the app's saved rates"
     if not rates:
         return {"ok": False, "message": "Couldn't get exchange rates right now. Ask the user to open the app's "
                                          "Dashboard (it loads today's rates) and try again."}
@@ -1630,7 +1617,7 @@ def get_india_transfers(user, _ctx=None, **kwargs):
     from financial_planner.day_views import local_now
     from financial_planner.india import india_transfers
     ctx = _ctx or {}
-    rates = ctx.get("rates") or _server_rates() or {}
+    rates = ctx.get("rates") or _server_rates(user) or {}
     rate = Decimal(str(rates["INR"])) if rates.get("INR") else None
     out = india_transfers(user, local_now(user).date(), rate)
     out["ok"] = True

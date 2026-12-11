@@ -431,7 +431,6 @@ def emergency_fund(user, today=None):
     it: balance = what they're worth now (in CAD), monthly contribution = their
     deposits a month. Returns (fund, linked list); linked is [] when none are.
     fund is None when there's no fund and nothing linked."""
-    from django.core.cache import cache
     from .models import EmergencyFund, Investment
     fund = EmergencyFund.objects.filter(user=user).first()
     invs = list(Investment.objects.filter(user=user, is_active=True, in_emergency_fund=True).prefetch_related("payments"))
@@ -439,7 +438,10 @@ def emergency_fund(user, today=None):
         return fund, []
     if fund is None:
         fund = EmergencyFund.objects.create(user=user)
-    rates = cache.get("fx_rates_cad") or {}
+    rates = {}
+    if any(i.currency != "CAD" for i in invs):
+        from .fx import current_rates
+        rates = current_rates(user)
     today = today or date.today()
     linked, balance, monthly = [], Decimal("0.00"), Decimal("0.00")
     for inv in invs:

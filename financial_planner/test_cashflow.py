@@ -239,3 +239,21 @@ class EmergencyFundLinkTests(TestCase):
         self.assertEqual(fund.current_balance, Decimal("1200.00"))       # 3 deposits each, no interest
         self.assertEqual(fund.monthly_contribution, Decimal("400.00"))
         self.assertNotIn(("savings",), [k for k, _ in _desired_items(user, 2026, 3)[0]])
+
+
+class EmergencyFundRateTests(TestCase):
+    def test_a_rupee_rd_uses_the_rate_of_the_users_rupee_payments(self):
+        from django.contrib.auth import get_user_model
+        from django.core.cache import cache
+        from unittest import mock
+        from .investments import emergency_fund
+        from .models import Investment
+        user = get_user_model().objects.create_user(email="er@example.test", username="er", password="x-Test-12345")
+        RecurringItem.objects.create(user=user, label="Home bill", amount=Decimal("80"), due_day=5,
+                                     original_amount=Decimal("5000"), original_currency="INR")      # 62.5 per CAD
+        Investment.objects.create(user=user, kind="rd", name="Home RD", currency="INR", start_date=date(2026, 1, 1),
+                                  payment=Decimal("6250"), rate=Decimal("0"), months=12, in_emergency_fund=True)
+        with mock.patch("financial_planner.fx._fetch"):
+            fund, linked = emergency_fund(user, today=date(2026, 3, 15))
+        self.assertEqual(linked[0]["value_cad"], "300.00")             # 3 x 6,250 / 62.5
+        self.assertEqual(fund.monthly_contribution, Decimal("100.00"))

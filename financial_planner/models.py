@@ -423,3 +423,21 @@ from .usage_plan import CardStrategy, UsageTarget  # noqa: E402,F401
 from .credit import CreditScore  # noqa: E402,F401
 from .widget import WidgetKey  # noqa: E402,F401
 from .well import WellCheckin, WellDay, WellPlan  # noqa: E402,F401
+
+
+class ExchangeRate(models.Model):
+    """The last known rate for a currency (units per 1 CAD): the one the user's
+    app sent (user set) or the server fetched (user empty). Every part of the
+    app reads rates through fx.current_rates, so they all agree."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True,
+                             related_name="exchange_rates")
+    code = models.CharField(max_length=3)
+    per_cad = models.DecimalField(max_digits=14, decimal_places=6)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = [("user", "code")]
+
+    def __str__(self):
+        return f"1 CAD = {self.per_cad} {self.code}"

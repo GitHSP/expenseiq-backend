@@ -53,3 +53,21 @@ class RateRefreshTests(TestCase):
         r = c.post("/api/fp/refresh-rates/", {"rates": {"INR": 64}}, format="json")
         self.assertEqual(r.status_code, 200)
         self.assertGreater(r.json()["changed"], 0)
+
+
+class CurrentRatesTests(TestCase):
+    """One source of rates for every page: what the app sent, else the server's, else the user's own amounts."""
+
+    def test_saved_app_rates_then_user_amounts(self):
+        from unittest import mock
+        from django.contrib.auth import get_user_model
+        from .fx import current_rates, save_rates
+        from .models import RecurringItem
+        user = get_user_model().objects.create_user(email="cr@example.test", username="cr", password="x-Test-12345")
+        RecurringItem.objects.create(user=user, label="Home bill", amount=Decimal("80"), due_day=5,
+                                     original_amount=Decimal("5000"), original_currency="INR")
+        with mock.patch("financial_planner.fx._fetch"):
+            self.assertEqual(current_rates(user)["INR"], 62.5)          # from the user's own rupee amount
+            save_rates({"INR": 64.2, "USD": 0.71}, user)
+            r = current_rates(user)
+        self.assertEqual((r["INR"], r["USD"], r["CAD"]), (64.2, 0.71, 1.0))

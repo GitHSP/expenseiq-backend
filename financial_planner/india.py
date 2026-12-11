@@ -198,10 +198,7 @@ class IndiaTransfersView(APIView):
         except InvalidOperation:
             pass
         if rate is None:
-            try:
-                from assistant.tools import _server_rates
-                r = (_server_rates() or {}).get("INR")
-                rate = Decimal(str(r)) if r else None
-            except Exception:
-                rate = None
+            from .fx import current_rates
+            r = current_rates(request.user).get("INR")
+            rate = Decimal(str(r)) if r else None
         return Response(india_transfers(request.user, local_now(request.user).date(), rate))
