@@ -104,12 +104,14 @@ def usage_extras(user, year, month, planned, balances=None):
     t = UsageTarget.objects.filter(user=user, month=first).first()
     if not t:
         return None
-    cards = list(Debt.objects.filter(user=user, debt_type="credit_card", is_active=True, current_balance__gt=0))
+    cards = list(Debt.objects.filter(user=user, debt_type="credit_card", is_active=True))
     if balances is not None:
         for c in cards:
             c.current_balance = balances.get(c.id, c.current_balance)      # in memory only
-        cards = [c for c in cards if c.current_balance > 0]
+    # Usage is every open card's balance over every open card's limit: a card at
+    # $0 still counts toward the limit.
     limit = sum((c.credit_limit for c in cards if c.credit_limit), Decimal("0"))
+    cards = [c for c in cards if c.current_balance > 0]
     if not limit:
         return None
     balance = sum((c.current_balance for c in cards if c.credit_limit), Decimal("0"))

@@ -107,6 +107,22 @@ class StrategyFillsTargetsTests(TestCase):
         self.assertFalse(UsageTarget.objects.filter(user=self.user).exists())
 
 
+class PaidOffCardKeepsItsLimitTests(TestCase):
+    def test_a_card_at_zero_still_counts_toward_the_limit(self):
+        from .usage_plan import usage_extras
+        user = get_user_model().objects.create_user(email="z@example.test", username="z", password="x-Test-12345")
+        Debt.objects.create(user=user, name="Big", debt_type="credit_card", current_balance=900, credit_limit=1000,
+                            annual_interest_rate="20", minimum_payment=25, due_day=10)
+        small = Debt.objects.create(user=user, name="Small", debt_type="credit_card", current_balance=50, credit_limit=1000,
+                                    annual_interest_rate="20", minimum_payment=25, due_day=10)
+        first = month_start(timezone.localdate())
+        UsageTarget.objects.create(user=user, month=first, target=80)
+        # Projected: Small paid off. 900 of 2,000 is 45%, under 80%: Big gets just its $25 minimum.
+        # (Counting only Big's limit made it 90% and asked for $100.)
+        out = usage_extras(user, first.year, first.month, {}, balances={small.id: Decimal("0")})
+        self.assertEqual(list(out.values()), [(Decimal("25"), 80)])
+
+
 class NextMonthFromProjectedBalancesTests(TestCase):
     """Next month's preview starts from the balances after this month's payments."""
 

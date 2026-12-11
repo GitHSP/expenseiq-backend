@@ -13,6 +13,15 @@ from django.utils import timezone
 from .models import ChecklistItem
 from .services import _desired_items, _generated_key, projected_balances
 
+AVALANCHE_SUFFIX = "EXTRA avalanche payment (all surplus)"   # services._desired_items' leftover row
+
+
+def _leftover(key, f):
+    """The avalanche 'all surplus' payment: whatever's left over, not a set bill.
+    Usage-plan payments (also 'debt_extra') are planned, so they count."""
+    return key[0] == "debt_extra" and f["label"].endswith(AVALANCHE_SUFFIX)
+
+
 BUFFER_DAYS = 45          # statements older than this make the starting balance a guess
 SAFE_AHEAD_DAYS = 183     # safe to spend always looks this far ahead, whatever range is shown
 
@@ -43,7 +52,7 @@ def _roll_forward(user, balances, desired):
     out = {}
     for d in Debt.objects.filter(user=user, is_active=True, id__in=list(balances)):
         paid = sum((f["amount"] for key, f in desired
-                    if key[0] != "debt_extra" and f.get("linked_debt") is not None and f["linked_debt"].id == d.id),
+                    if not _leftover(key, f) and f.get("linked_debt") is not None and f["linked_debt"].id == d.id),
                    Decimal("0.00"))
         b = max(balances[d.id] - paid, Decimal("0.00"))
         out[d.id] = (b + (b * d.monthly_interest_rate).quantize(Decimal("0.01"))) if d.annual_interest_rate > 0 else b
@@ -197,7 +206,7 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
         prev = desired
         last = monthrange(y, m)[1]
         for key, f in desired:
-            if key[0] == "debt_extra":
+            if _leftover(key, f):
                 continue                                 # what's left over, not a set bill
             rec = f.get("recurring_item")
             if rec is not None and rec.paid_by_card:
