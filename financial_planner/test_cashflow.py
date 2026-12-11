@@ -60,6 +60,8 @@ class CashFlowTests(TestCase):
         self.assertEqual([p["safe"] for p in out["periods"]], [Decimal("20"), Decimal("375"), Decimal("1000")])
         kept = self.run_flow(balance=Decimal("100"), end=date(2026, 3, 31), keep=Decimal("100"))
         self.assertEqual([p["safe"] for p in kept["periods"]], [Decimal("0"), Decimal("295"), Decimal("1000")])
+        self.assertEqual(kept["periods"][0]["held_for"], None)       # its own low (20) is the limit
+        self.assertEqual(out["tightest"]["date"], "2026-03-11")
 
     def test_next_month_plans_from_the_balance_after_this_months_payment(self):
         from .services import get_or_create_month_plan

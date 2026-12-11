@@ -142,16 +142,21 @@ def pay_periods(events, opening, window_start, window_end):
 def add_safe_to_spend(periods, keep=Decimal("0.00")):
     """How much of each period can be spent while every later low point still stays
     at or above `keep`. Spending carries forward, so period k may use what's new:
-    cap_k = the lowest of (low - keep) from k to the end, and safe_k = cap_k - cap_(k-1)."""
-    caps, run = [], None
+    cap_k = the lowest of (low - keep) from k to the end, and safe_k = cap_k - cap_(k-1).
+    `held_for` names the later low point that holds a period back."""
+    caps, run, run_p = [], None, None
     for p in reversed(periods):
         room = Decimal(p["lowest"]) - keep
-        run = room if run is None else min(run, room)
-        caps.append(max(run, Decimal("0.00")))
+        if run is None or room < run:
+            run, run_p = room, p
+        caps.append((max(run, Decimal("0.00")), run_p))
     caps.reverse()
     prev = Decimal("0.00")
-    for p, cap in zip(periods, caps):
+    for p, (cap, by) in zip(periods, caps):
         p["safe"] = max(cap - prev, Decimal("0.00"))
+        own = max(Decimal(p["lowest"]) - keep - prev, Decimal("0.00"))
+        p["held_for"] = ({"date": by["lowest_date"], "balance": by["lowest"]}
+                         if by is not p and p["safe"] < own else None)
         prev = max(prev, cap)
     return periods
 
@@ -240,6 +245,8 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
         if e["balance"] < 0 and first_short is None:
             first_short = {"date": e["date"].isoformat(), "label": e["label"], "balance": e["balance"]}
     end_balance = shown[-1]["balance"] if shown else opening
+    all_periods = add_safe_to_spend(pay_periods(ahead, opening, window_start, horizon), keep or Decimal("0.00"))
+    tight = min(all_periods, key=lambda p: Decimal(p["lowest"])) if all_periods else None
 
     return {
         "today": today.isoformat(), "from": window_start.isoformat(), "end": end.isoformat(),
@@ -260,8 +267,8 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
         "highest": highest, "highest_date": highest_date.isoformat(),
         "first_short": first_short,
         "keep": keep or Decimal("0.00"),
-        "periods": [p for p in add_safe_to_spend(pay_periods(ahead, opening, window_start, horizon), keep or Decimal("0.00"))
-                    if p["date"] <= end.isoformat()],
+        "periods": [p for p in all_periods if p["date"] <= end.isoformat()],
+        "tightest": {"date": tight["lowest_date"], "balance": tight["lowest"]} if tight else None,
         "safe_ahead_to": horizon.isoformat(),
         "events": [{**e, "date": e["date"].isoformat()} for e in shown],
     }
