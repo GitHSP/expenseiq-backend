@@ -71,6 +71,15 @@ class CashFlowTests(TestCase):
         # March pays 80 of the 100; April asks only for the 20 left, not 80 again.
         self.assertEqual(loan, [("2026-03-20", Decimal("-80")), ("2026-04-20", Decimal("-20"))])
 
+    def test_safe_to_spend_is_the_same_whatever_range_is_shown(self):
+        short = self.run_flow(balance=Decimal("100"), end=date(2026, 3, 14))
+        long = self.run_flow(balance=Decimal("100"), end=date(2026, 5, 31))
+        first = lambda out: next(p for p in out["periods"] if p["date"] == "2026-03-13")
+        self.assertEqual(first(short)["safe"], first(long)["safe"])
+        # The shorter range still counts the Mar 15 rent after its end.
+        self.assertEqual(first(short)["lowest"], Decimal("475"))
+        self.assertEqual([p["date"] for p in short["periods"]], ["2026-03-13"])
+
     def test_tips_dont_start_a_new_period(self):
         RecurringItem.objects.create(user=self.user, label="Tips", amount=Decimal("50"), category="income",
                                      frequency="weekly", anchor_date=date(2026, 3, 16))

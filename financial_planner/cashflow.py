@@ -14,6 +14,7 @@ from .models import ChecklistItem
 from .services import _desired_items, _generated_key, projected_balances
 
 BUFFER_DAYS = 45          # statements older than this make the starting balance a guess
+SAFE_AHEAD_DAYS = 183     # safe to spend always looks this far ahead, whatever range is shown
 
 
 def _months(start, end):
@@ -130,9 +131,11 @@ def pay_periods(events, opening, window_start, window_end):
             cur["highest"], cur["highest_date"] = running, e["date"]
         i += 1
     cur["left"], cur["end"] = running, window_end
+    cur["open"] = True                        # no later pay known in the run
     periods.append(cur)
     return [{**p, "date": p["date"].isoformat(), "end": p["end"].isoformat(), "lowest_date": p["lowest_date"].isoformat(),
-             "highest_date": p["highest_date"].isoformat(), "first": p["label"] is None}
+             "highest_date": p["highest_date"].isoformat(), "first": p["label"] is None,
+             "open": p.get("open", False)}
             for p in periods if p["label"] is not None or p["bills"] or p["in"]]
 
 
@@ -179,7 +182,10 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
     # Later months plan cards from their balances after this month's payments, the
     # same as the Planner's next-month view, so a payment isn't counted twice.
     balances, prev = None, None
-    for y, m in _months(today, end):
+    # Bills well past the range still count for safe to spend, so it doesn't
+    # change with the dates picked.
+    horizon = max(end, today + timedelta(days=SAFE_AHEAD_DAYS))
+    for y, m in _months(today, horizon):
         if (y, m) != (today.year, today.month):
             balances = projected_balances(user, today) if balances is None else _roll_forward(user, balances, prev)
         desired, _ = _desired_items(user, y, m, balances)
@@ -195,7 +201,7 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
                 continue
             day = min(f["due_day"] or 1, last)
             when = date(y, m, day)
-            if when < today or when > end:
+            if when < today or when > horizon:
                 continue
             income = f["category"] == "income"
             events.append({
@@ -214,7 +220,8 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
         running += e["amount"]
         e["balance"] = running
     before = [e for e in events if e["date"] < window_start]
-    shown = [e for e in events if e["date"] >= window_start]
+    ahead = [e for e in events if e["date"] >= window_start]
+    shown = [e for e in ahead if e["date"] <= end]
     opening = before[-1]["balance"] if before else opening_today
 
     lowest = highest = opening
@@ -253,6 +260,8 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
         "highest": highest, "highest_date": highest_date.isoformat(),
         "first_short": first_short,
         "keep": keep or Decimal("0.00"),
-        "periods": add_safe_to_spend(pay_periods(shown, opening, window_start, end), keep or Decimal("0.00")),
+        "periods": [p for p in add_safe_to_spend(pay_periods(ahead, opening, window_start, horizon), keep or Decimal("0.00"))
+                    if p["date"] <= end.isoformat()],
+        "safe_ahead_to": horizon.isoformat(),
         "events": [{**e, "date": e["date"].isoformat()} for e in shown],
     }

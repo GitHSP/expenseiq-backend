@@ -52,7 +52,7 @@ urlpatterns = [
     path('checklist/<int:pk>/toggle/',     views.ChecklistItemToggleView.as_view(),      name='fp-checklist-toggle'),
 ]
 
-from . import access_views, citizen_views, day_views, doc_views, india, well, widget
+from . import access_views, citizen_views, day_views, doc_views, fx, india, well, widget
 
 urlpatterns += [
     path("day/", day_views.DayView.as_view(), name="day"),
@@ -67,6 +67,7 @@ urlpatterns += [
     path("day/slots/<int:pk>/", day_views.SlotView.as_view(), name="day-slot"),
     path("day/smoke/", day_views.SmokeView.as_view(), name="day-smoke"),
     path("india-transfers/", india.IndiaTransfersView.as_view(), name="india-transfers"),
+    path("refresh-rates/", fx.RefreshRatesView.as_view(), name="refresh-rates"),
     path("well/", well.WellView.as_view(), name="well"),
     path("well/tick/", well.WellTickView.as_view(), name="well-tick"),
     path("well/checkin/", well.WellCheckinView.as_view(), name="well-checkin"),
