@@ -760,3 +760,37 @@ class ExchangeRateToolTests(TestCase):
         with mock.patch("assistant.tools._server_rates", return_value={"USD": 0.7}):
             r = get_exchange_rates(self.user, currencies=["usd"], _ctx={})
         self.assertEqual(r["rates"][0]["per_1_cad"], 0.7)
+
+
+class PlannerPageToolsTests(TestCase):
+    """Aurora sees the Cash flow, India transfers, Outlook and Net worth pages."""
+
+    def setUp(self):
+        from datetime import date as _date
+        from decimal import Decimal as D
+        from django.contrib.auth import get_user_model
+        from financial_planner.models import RecurringItem
+        self.user = get_user_model().objects.create_user(email="pt@example.test", username="pt", password="x-Test-12345")
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=D("2000"), category="income",
+                                     frequency="biweekly", anchor_date=_date(2026, 1, 2))
+        RecurringItem.objects.create(user=self.user, label="Rent", amount=D("900"), due_day=1, category="fixed_expense")
+        RecurringItem.objects.create(user=self.user, label="Home RD", amount=D("80"), due_day=10, category="fixed_expense",
+                                     original_amount=D("5000"), original_currency="INR")
+
+    def test_cash_flow_a_year_ahead_by_paycheque(self):
+        from assistant.tools import get_cash_flow
+        out = get_cash_flow(self.user, days=366, balance=500, keep_at_least=100)
+        self.assertTrue(out["ok"])
+        self.assertGreater(len(out["paycheques"]), 20)
+        p = out["paycheques"][1]
+        for k in ("payday", "after_pay", "lowest", "left_before_next_pay", "safe_to_spend"):
+            self.assertIn(k, p)
+        self.assertEqual(out["keep_at_least"], "100.00")
+
+    def test_india_outlook_and_net_worth(self):
+        from assistant.tools import get_debt_outlook, get_india_transfers, get_net_worth
+        india = get_india_transfers(self.user, _ctx={"rates": {"INR": 62.5}})
+        self.assertTrue(india["ok"])
+        self.assertEqual(india["payments"][0]["label"], "Home RD")
+        self.assertTrue(get_debt_outlook(self.user, budget=500)["ok"])
+        self.assertTrue(get_net_worth(self.user)["ok"])

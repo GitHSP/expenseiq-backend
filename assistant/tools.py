@@ -1517,12 +1517,121 @@ def get_card_spending(user, months=6, **kwargs):
     return {"ok": True, **analysis(user, months)}
 
 
+# ── Cash flow, transfers to India, debt outlook, net worth (the app's Planner pages) ──
+
+def _date_arg(v):
+    from datetime import date as _d
+    try:
+        return _d.fromisoformat(str(v)[:10]) if v else None
+    except ValueError:
+        return None
+
+
+def get_cash_flow(user, from_date=None, to_date=None, days=None, keep_at_least=None, balance=None,
+                  include_days=False, **kwargs):
+    """The Cash flow page: bank balance day by day from today's balance, paycheque by
+    paycheque (after pay, lowest, left before next pay, safe to spend), the tightest point."""
+    from datetime import timedelta
+    from financial_planner.cashflow import build_cashflow
+    from financial_planner.day_views import local_now
+    today = local_now(user).date()
+    start, end = _date_arg(from_date), _date_arg(to_date)
+    try:
+        n = min(max(int(days), 7), 366) if days else None
+    except (TypeError, ValueError):
+        n = None
+    if end is None:
+        end = today + timedelta(days=n or 60)
+    end = min(end, today + timedelta(days=366))
+    def dec(v):
+        try:
+            d = Decimal(str(v)).quantize(Decimal("0.01"))
+            return d if d.is_finite() and abs(d) < 10 ** 9 else None
+        except Exception:
+            return None
+    keep = dec(keep_at_least)
+    out = build_cashflow(user, balance=dec(balance), today=today, start=start, end=end,
+                         keep=keep if keep and keep > 0 else None)
+    money = lambda v: str(Decimal(v).quantize(Decimal("0.01")))
+    periods = [{
+        "payday": p["date"], "pay": money(p["pay"]), "pay_label": p["label"], "until": p["end"],
+        "is_stretch_before_first_payday": p["first"], "balance_before_pay": money(p["before"]),
+        "after_pay": money(p["after"]), "other_income_in_period": money(p["in"]),
+        "bills_out": money(p["out"]), "lowest": money(p["lowest"]), "lowest_date": p["lowest_date"],
+        "left_before_next_pay": money(p["left"]), "safe_to_spend": money(p["safe"]),
+        "held_back_for": ({"date": p["held_for"]["date"], "balance": money(p["held_for"]["balance"])}
+                          if p.get("held_for") else None),
+    } for p in out["periods"]]
+    result = {
+        "ok": True, "today": out["today"], "from": out["from"], "to": out["end"],
+        "balance_today": money(out["start_balance"]), "balance_source": out["balance_source"],
+        "balance_on_from_date": money(out["opening_balance"]), "end_balance": money(out["end_balance"]),
+        "money_in": money(out["money_in"]), "money_out": money(out["money_out"]),
+        "lowest": {"balance": money(out["lowest"]), "date": out["lowest_date"]},
+        "highest": {"balance": money(out["highest"]), "date": out["highest_date"]},
+        "first_below_zero": ({**out["first_short"], "balance": money(out["first_short"]["balance"])}
+                             if out["first_short"] else None),
+        "tightest_point_6_months": ({"date": out["tightest"]["date"], "balance": money(out["tightest"]["balance"])}
+                                    if out.get("tightest") else None),
+        "keep_at_least": money(out["keep"]),
+        "paycheques": periods,
+        "note": ("From today's bank balance, the Planner's pay and bills on their dates (card bills paid by card are "
+                 "left out; groceries and other everyday spending only if they're in Recurring). Safe to spend looks "
+                 "6 months ahead and adds up across paycheques; held_back_for names the later low point it saves for."),
+    }
+    if include_days:
+        result["days"] = [{"date": e["date"], "label": e["label"], "amount": money(e["amount"]),
+                           "balance": money(e["balance"])} for e in out["events"][:200]]
+    return result
+
+
+def get_india_transfers(user, _ctx=None, **kwargs):
+    """The Transfers to India card: rupee payments grouped into one or two transfers a month, on paydays."""
+    from financial_planner.day_views import local_now
+    from financial_planner.india import india_transfers
+    ctx = _ctx or {}
+    rates = ctx.get("rates") or _server_rates() or {}
+    rate = Decimal(str(rates["INR"])) if rates.get("INR") else None
+    out = india_transfers(user, local_now(user).date(), rate)
+    out["ok"] = True
+    out["note"] = ("Each transfer goes on a payday at least 3 days before what it covers is due; 'late' means the "
+                   "payday is closer than that (use a fast transfer). CAD uses today's rate and leaves out fees.")
+    return out
+
+
+def get_debt_outlook(user, budget=None, target_months=None, extra_per_month=None, lump_sum=None, **kwargs):
+    """The Outlook page: debt-free dates, what a target date takes, what-ifs."""
+    from financial_planner.outlook import build_outlook
+    def num(v, lo=0, hi=10 ** 8):
+        try:
+            f = float(v)
+            return f if lo <= f < hi else None
+        except (TypeError, ValueError):
+            return None
+    try:
+        months = min(max(int(target_months), 1), 600) if target_months else 36
+    except (TypeError, ValueError):
+        months = 36
+    out = build_outlook(user, target_months=months, budget=num(budget), whatif_extra=num(extra_per_month) or 0.0,
+                        whatif_lump=num(lump_sum) or 0.0)
+    return {"ok": True, **out}
+
+
+def get_net_worth(user, **kwargs):
+    """What you own minus what you owe: banks (latest statements), investments (own currency), debts, trend."""
+    from financial_planner.views import net_worth
+    return {"ok": True, **net_worth(user),
+            "note": "Investments are in their own currency; convert with get_exchange_rates before adding them up."}
+
+
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
     "get_daily_brief": get_daily_brief, "get_encouragement": get_encouragement,
     "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
     "get_exchange_rates": get_exchange_rates,
+    "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
+    "get_debt_outlook": get_debt_outlook, "get_net_worth": get_net_worth,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -1643,6 +1752,44 @@ TOOL_SCHEMAS = [
         "description": ("One call for a morning brief: today's plan and tasks (user's local time), bills due this month, "
                         "bank balance and what's available, credit card balances and usage against this month's usage target, alerts, and citizenship days / next trip. Use for 'good morning', "
                         "'brief me', 'what's on today?', 'what do I need to know?'."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_cash_flow",
+        "description": ("The Cash flow page: the bank balance day by day from today's balance (pay in, bills out on "
+                        "their dates), and paycheque by paycheque - balance before and after each pay, the lowest point "
+                        "until the next pay, what's left before the next pay, and safe to spend from each paycheque "
+                        "(looks 6 months ahead, adds up), plus the tightest point. Use for 'leftover before each "
+                        "paycheque', 'how much can I spend', 'will I run short', 'balance on Jan 20', any date range up "
+                        "to a year. include_days adds the day-by-day list."),
+        "input_schema": {"type": "object", "properties": {
+            "from_date": {"type": "string", "description": "YYYY-MM-DD; default today (earlier dates are treated as today)"},
+            "to_date": {"type": "string", "description": "YYYY-MM-DD; up to a year ahead"},
+            "days": {"type": "integer", "description": "Instead of to_date: how many days ahead (7-366)"},
+            "keep_at_least": {"type": "number", "description": "A cushion in CAD to keep in the bank"},
+            "balance": {"type": "number", "description": "Today's bank balance in CAD, if the user just said it"},
+            "include_days": {"type": "boolean", "description": "Also list every payment and the running balance"}}},
+    },
+    {
+        "name": "get_india_transfers",
+        "description": ("The Transfers to India card: every monthly payment in rupees (RDs, chits, insurance, bills, "
+                        "loans) grouped into one or two international transfers a month, each on a payday early enough "
+                        "to arrive before it's due, with the rupee total, about how much CAD, the share of that "
+                        "paycheque, and which is recommended."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_debt_outlook",
+        "description": ("The Outlook page: when each debt and all debts will be paid off, total interest, what it takes "
+                        "to be debt-free by a target, and what-ifs (extra each month, a lump sum, a monthly budget)."),
+        "input_schema": {"type": "object", "properties": {
+            "budget": {"type": "number", "description": "Monthly amount in CAD for all debts"},
+            "target_months": {"type": "integer", "description": "Debt-free in this many months"},
+            "extra_per_month": {"type": "number"}, "lump_sum": {"type": "number"}}},
+    },
+    {
+        "name": "get_net_worth",
+        "description": "Net worth: bank balances, investments (each in its own currency), debts, and the monthly trend.",
         "input_schema": {"type": "object", "properties": {}},
     },
     {

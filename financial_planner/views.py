@@ -593,24 +593,29 @@ class NetWorthView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        from expenses.models import Account, Statement
-        from .investments import summarize
-        banks = []
-        for acc in Account.objects.filter(user=request.user, kind__in=("chequing", "savings"), closed=False):
-            st = (Statement.objects.filter(account=acc, new_balance__isnull=False)
-                  .order_by("-period_end").first())
-            banks.append({"id": acc.id, "name": acc.name, "currency": "CAD",
-                          "balance": str(st.new_balance) if st else None,
-                          "as_of": st.period_end.isoformat() if st else None})
-        debts = [{"id": d.id, "name": d.name, "currency": "CAD", "balance": str(d.current_balance)}
-                 for d in Debt.objects.filter(user=request.user, is_active=True, current_balance__gt=0)]
-        investments = []
-        for inv in Investment.objects.filter(user=request.user, is_active=True).prefetch_related("payments"):
-            investments.append({"id": inv.id, "name": inv.name, "kind": inv.kind, "currency": inv.currency,
-                                "worth": summarize(inv)["worth"]})
-        from .networth import history
-        trend = [{**h, "banks": str(h["banks"]), "debts": str(h["debts"])} for h in history(request.user)]
-        return Response({"banks": banks, "debts": debts, "investments": investments, "history": trend})
+        return Response(net_worth(request.user))
+
+
+def net_worth(user):
+    """Banks, debts and investments (each in its own currency) and the trend."""
+    from expenses.models import Account, Statement
+    from .investments import summarize
+    banks = []
+    for acc in Account.objects.filter(user=user, kind__in=("chequing", "savings"), closed=False):
+        st = (Statement.objects.filter(account=acc, new_balance__isnull=False)
+              .order_by("-period_end").first())
+        banks.append({"id": acc.id, "name": acc.name, "currency": "CAD",
+                      "balance": str(st.new_balance) if st else None,
+                      "as_of": st.period_end.isoformat() if st else None})
+    debts = [{"id": d.id, "name": d.name, "currency": "CAD", "balance": str(d.current_balance)}
+             for d in Debt.objects.filter(user=user, is_active=True, current_balance__gt=0)]
+    investments = []
+    for inv in Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"):
+        investments.append({"id": inv.id, "name": inv.name, "kind": inv.kind, "currency": inv.currency,
+                            "worth": summarize(inv)["worth"]})
+    from .networth import history
+    trend = [{**h, "banks": str(h["banks"]), "debts": str(h["debts"])} for h in history(user)]
+    return {"banks": banks, "debts": debts, "investments": investments, "history": trend}
 
 
 class BeforePaydayView(APIView):
