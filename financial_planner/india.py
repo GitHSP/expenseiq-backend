@@ -52,6 +52,7 @@ def rupee_payments(user, today):
         # same day each month as the start date.
         due_day = inv.recurring_item.due_day if inv.recurring_item and inv.recurring_item.due_day else None
         out.append({"label": inv.name, "amount": amount, "kind": inv.kind,
+                    "rec": inv.recurring_item_id, "debt": None,
                     "due_day": due_day or (inv.start_date.day if inv.start_date else None),
                     "ends": min([d for d in (last_payment_date(inv), inv.recurring_item and recurring_end(inv.recurring_item)) if d],
                                 default=None)})
@@ -62,19 +63,23 @@ def rupee_payments(user, today):
         if rec.id in linked_rec or rec.frequency != "monthly" or rec.original_amount is None:
             continue
         out.append({"label": rec.label, "amount": Decimal(rec.original_amount), "kind": "bill", "due_day": rec.due_day,
+                    "rec": rec.id, "debt": rec.debt_id,
                     "ends": recurring_end(rec)})
     for d in Debt.objects.filter(user=user, is_active=True, original_currency="INR", current_balance__gt=0):
         if d.id in debts_with_rec or d.original_minimum_payment is None:
             continue
         out.append({"label": d.name, "amount": Decimal(d.original_minimum_payment), "kind": "loan", "due_day": d.due_day,
+                    "rec": None, "debt": d.id,
                     "ends": None})
     return sorted(out, key=lambda r: (r["due_day"] or 0, r["label"]))
 
 
 def paydays(user, start, end):
-    """[(date, CAD amount)] for pay from the Planner's income, start..end."""
+    """[(date, CAD amount)] for the main paycheque, start..end: the income with the
+    biggest single amount (as on the Cash flow page). Tips and small side income
+    aren't paydays to send money on."""
     from .services import _desired_items
-    out = {}
+    seen = []
     y, m = start.year, start.month
     while date(y, m, 1) <= end:
         desired, _ = _desired_items(user, y, m)
@@ -83,8 +88,16 @@ def paydays(user, start, end):
             if f["category"] == "income" and f["due_day"]:
                 d = date(y, m, min(f["due_day"], last))
                 if start <= d <= end:
-                    out[d] = out.get(d, Decimal("0")) + Decimal(f["amount"])
+                    rec = f.get("recurring_item")
+                    seen.append((d, Decimal(f["amount"]), rec.pk if rec is not None else f["label"]))
         y, m = _month_add(y, m, 1)
+    if not seen:
+        return []
+    main = max(seen, key=lambda x: x[1])[2]
+    out = {}
+    for d, amount, source in seen:
+        if source == main:
+            out[d] = out.get(d, Decimal("0")) + amount
     return sorted(out.items())
 
 
@@ -122,12 +135,47 @@ def _transfer(items, pays, rate, today):
     }
 
 
-def plan_month(items, pays, y, m, rate, today):
+def sent_this_month(user, y, m):
+    """{label: date sent} for the month: marked sent on the card, or ticked in the Planner."""
+    from .models import ChecklistItem, RupeePaymentSent
+    from django.utils import timezone
+    sent = {r.label: r.sent_on for r in RupeePaymentSent.objects.filter(user=user, month=f"{y}-{m:02d}")}
+    ticked = {}
+    for it in ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=y, monthly_plan__month=m,
+                                           is_completed=True):
+        on = timezone.localtime(it.completed_at).date() if it.completed_at else None
+        if it.recurring_item_id:
+            ticked[("rec", it.recurring_item_id)] = on
+        if it.linked_debt_id:
+            ticked[("debt", it.linked_debt_id)] = on
+    return sent, ticked
+
+
+def _sent_on(item, sent, ticked):
+    if item["label"] in sent:
+        return sent[item["label"]], True
+    for key in (("rec", item.get("rec")), ("debt", item.get("debt"))):
+        if key[1] and key in ticked:
+            return ticked[key], True
+    return None, False
+
+
+def plan_month(items, pays, y, m, rate, today, sent=None, ticked=None):
     last = monthrange(y, m)[1]
     dated = [{**i, "due": date(y, m, min(i["due_day"] or 1, last))} for i in items]
+    done = []
+    for i in dated:
+        on, is_sent = _sent_on(i, sent or {}, ticked or {})
+        if is_sent:
+            done.append({"label": i["label"], "amount": str(i["amount"]), "due": i["due"].isoformat(),
+                         "sent_on": on.isoformat() if on else None})
+    done_labels = {d["label"] for d in done}
+    dated = [i for i in dated if i["label"] not in done_labels]
     dated = [i for i in dated if i["due"] >= today]          # already due this month: assumed paid
+    sent_block = {"sent": done, "sent_total_inr": str(sum((Decimal(d["amount"]) for d in done), Decimal("0")).quantize(Decimal("0.01")))}
     if not dated:
-        return None
+        return {"month": f"{y}-{m:02d}", "one": None, "two": None, "recommended": None,
+                "why": "Everything for this month has been sent.", **sent_block} if done else None
     dated.sort(key=lambda i: (i["due"], i["label"]))
     one = _transfer(dated, pays, rate, today)
     best = None
@@ -150,7 +198,7 @@ def plan_month(items, pays, y, m, rate, today):
         pick, why = "one", "One transfer means one fee. Split it if that paycheque feels too tight."
     else:
         pick, why = "one", "One transfer covers everything, with one fee, and fits comfortably in that paycheque."
-    return {"month": f"{y}-{m:02d}", "one": one, "two": two, "recommended": pick, "why": why}
+    return {"month": f"{y}-{m:02d}", "one": one, "two": two, "recommended": pick, "why": why, **sent_block}
 
 
 def india_transfers(user, today, rate=None, months=2):
@@ -171,7 +219,8 @@ def india_transfers(user, today, rate=None, months=2):
         # Something whose last payment was in an earlier month isn't sent any more.
         month_items = [i for i in [i for i in items if i["due_day"]] + no_due
                        if not i["ends"] or (yy, mm) <= (i["ends"].year, i["ends"].month)]
-        planned = plan_month(month_items, pays, yy, mm, rate, today) if month_items else None
+        sent, ticked = sent_this_month(user, yy, mm)
+        planned = plan_month(month_items, pays, yy, mm, rate, today, sent, ticked) if month_items else None
         if planned:
             out_months.append(planned)
     total = sum((i["amount"] for i in items), Decimal("0"))
@@ -183,6 +232,70 @@ def india_transfers(user, today, rate=None, months=2):
         "total_cad": str((total / rate).quantize(Decimal("0.01"))) if rate else None,
         "months": out_months,
     }
+
+
+class IndiaTransferSentView(APIView):
+    """POST {month: "YYYY-MM", labels: [...], sent_on?}: mark those payments sent, and tick
+    them in that month's Planner checklist. DELETE (same body): undo both."""
+    permission_classes = [IsAuthenticated]
+
+    def _args(self, request):
+        from .day_views import local_now
+        month = str(request.data.get("month") or "")
+        labels = request.data.get("labels") or []
+        try:
+            y, m = int(month[:4]), int(month[5:7])
+            assert len(month) == 7 and 1 <= m <= 12 and isinstance(labels, list) and labels
+        except (ValueError, AssertionError):
+            return None
+        today = local_now(request.user).date()
+        try:
+            sent_on = date.fromisoformat(str(request.data.get("sent_on"))[:10]) if request.data.get("sent_on") else today
+        except ValueError:
+            sent_on = today
+        wanted = {str(l) for l in labels}
+        items = [i for i in rupee_payments(request.user, today) if i["label"] in wanted]
+        return y, m, items, sent_on, today
+
+    def _checklist(self, user, y, m, items):
+        from django.db.models import Q
+        from .models import ChecklistItem
+        q = Q()
+        for i in items:
+            if i.get("rec"):
+                q |= Q(recurring_item_id=i["rec"])
+            if i.get("debt"):
+                q |= Q(linked_debt_id=i["debt"])
+        if not q:
+            return ChecklistItem.objects.none()
+        return ChecklistItem.objects.filter(q, monthly_plan__user=user, monthly_plan__year=y, monthly_plan__month=m)
+
+    def post(self, request):
+        from .models import RupeePaymentSent
+        from .services import toggle_checklist_item
+        args = self._args(request)
+        if args is None:
+            return Response({"error": "Give month (YYYY-MM) and the payments' labels."}, status=400)
+        y, m, items, sent_on, today = args
+        for i in items:
+            RupeePaymentSent.objects.update_or_create(user=request.user, month=f"{y}-{m:02d}", label=i["label"],
+                                                      defaults={"amount": i["amount"], "sent_on": sent_on})
+        for it in self._checklist(request.user, y, m, items).filter(is_completed=False):
+            toggle_checklist_item(it)
+        return Response({"ok": True, "marked": [i["label"] for i in items]})
+
+    def delete(self, request):
+        from .models import RupeePaymentSent
+        from .services import toggle_checklist_item
+        args = self._args(request)
+        if args is None:
+            return Response({"error": "Give month (YYYY-MM) and the payments' labels."}, status=400)
+        y, m, items, _, _ = args
+        RupeePaymentSent.objects.filter(user=request.user, month=f"{y}-{m:02d}",
+                                        label__in=[i["label"] for i in items]).delete()
+        for it in self._checklist(request.user, y, m, items).filter(is_completed=True):
+            toggle_checklist_item(it)
+        return Response({"ok": True})
 
 
 class IndiaTransfersView(APIView):

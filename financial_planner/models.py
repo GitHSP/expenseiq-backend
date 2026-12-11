@@ -446,3 +446,19 @@ class ExchangeRate(models.Model):
 
     def __str__(self):
         return f"1 CAD = {self.per_cad} {self.code}"
+
+
+class RupeePaymentSent(models.Model):
+    """A rupee payment the user has sent home for a month (Transfers to India card)."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="rupee_payments_sent")
+    month = models.CharField(max_length=7)                  # YYYY-MM it was due in
+    label = models.CharField(max_length=200)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    sent_on = models.DateField()
+
+    class Meta:
+        unique_together = [("user", "month", "label")]
+
+    def __str__(self):
+        return f"{self.label} {self.month} sent {self.sent_on}"

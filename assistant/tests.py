@@ -794,3 +794,30 @@ class PlannerPageToolsTests(TestCase):
         self.assertEqual(india["payments"][0]["label"], "Home RD")
         self.assertTrue(get_debt_outlook(self.user, budget=500)["ok"])
         self.assertTrue(get_net_worth(self.user)["ok"])
+
+
+class RecurringInCurrencyTests(TestCase):
+    """Aurora saves a rupee payment in rupees, so it joins Transfers to India."""
+
+    def test_update_to_rupees_joins_india_transfers(self):
+        from datetime import date as _date
+        from decimal import Decimal as D
+        from unittest import mock
+        from django.contrib.auth import get_user_model
+        from financial_planner.fx import save_rates
+        from financial_planner.india import rupee_payments
+        from financial_planner.models import RecurringItem
+        from assistant.tools import add_recurring_payment, update_recurring_payment
+        user = get_user_model().objects.create_user(email="rc@example.test", username="rc", password="x-Test-12345")
+        save_rates({"INR": 62.5}, user)
+        RecurringItem.objects.create(user=user, label="Money home", amount=D("150"), due_day=15, category="transfer")
+        with mock.patch("financial_planner.fx._fetch"):
+            out = update_recurring_payment(user, "Money home", amount=10000, currency="INR")
+            self.assertTrue(out["ok"], out)
+            rec = RecurringItem.objects.get(label="Money home")
+            self.assertEqual((rec.amount, rec.original_amount, rec.original_currency), (D("160.00"), D("10000"), "INR"))
+            self.assertIn("Money home", [p["label"] for p in rupee_payments(user, _date(2026, 3, 1))])
+            self.assertTrue(add_recurring_payment(user, "Phone home", 625, due_day=3, currency="inr")["ok"])
+            self.assertEqual(RecurringItem.objects.get(label="Phone home").amount, D("10.00"))
+            update_recurring_payment(user, "Phone home", currency="CAD")
+            self.assertEqual(RecurringItem.objects.get(label="Phone home").original_currency, "")

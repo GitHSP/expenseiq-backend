@@ -40,6 +40,40 @@ class IndiaTransfersTests(TestCase):
         april = out["months"][1]
         self.assertEqual([t["send_on"] for t in april["two"]], ["2026-03-27", "2026-04-10"])   # the loan can wait for Apr 10
 
+    def test_small_side_income_is_not_a_payday(self):
+        RecurringItem.objects.create(user=self.user, label="Side gig", amount=Decimal("150"), category="income",
+                                     frequency="biweekly", anchor_date=date(2026, 1, 7))       # Mar 4, Mar 18...
+        out = india_transfers(self.user, date(2026, 2, 20), RATE)
+        sends = {t["send_on"] for mo in out["months"] for k in ("one", "two") for t in
+                 ([mo[k]] if isinstance(mo[k], dict) else (mo[k] or []))}
+        self.assertTrue(sends)
+        self.assertFalse({"2026-03-04", "2026-03-18", "2026-04-01"} & sends)
+
+    def test_marking_a_transfer_sent_shows_it_and_ticks_the_planner(self):
+        from rest_framework.test import APIClient
+        from .models import ChecklistItem, RupeePaymentSent
+        from .services import get_or_create_month_plan
+        plan, _ = get_or_create_month_plan(self.user, 2026, 3)
+        api = APIClient()
+        api.force_authenticate(self.user)
+        from unittest import mock
+        with mock.patch("financial_planner.day_views.local_now") as now:
+            from datetime import datetime
+            now.return_value = datetime(2026, 2, 20, 9, 0)
+            res = api.post("/api/fp/india-transfers/sent/", {"month": "2026-03", "labels": ["Home RD", "Study loan"],
+                                                             "sent_on": "2026-02-27"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(RupeePaymentSent.objects.filter(user=self.user).count(), 2)
+        self.assertTrue(plan.checklist_items.get(recurring_item__label="RD").is_completed)
+        march = india_transfers(self.user, date(2026, 2, 20), RATE)["months"][0]
+        self.assertEqual(sorted(s["label"] for s in march["sent"]), ["Home RD", "Study loan"])
+        self.assertEqual([c["label"] for c in march["one"]["covers"]], ["Phone back home"])
+        with mock.patch("financial_planner.day_views.local_now") as now:
+            now.return_value = datetime(2026, 2, 20, 9, 0)
+            api.delete("/api/fp/india-transfers/sent/", {"month": "2026-03", "labels": ["Home RD", "Study loan"]}, format="json")
+        self.assertFalse(RupeePaymentSent.objects.filter(user=self.user).exists())
+        self.assertFalse(ChecklistItem.objects.get(pk=plan.checklist_items.get(recurring_item__label="RD").pk).is_completed)
+
     def test_a_big_month_is_split_across_two_paychecks(self):
         self.loan.original_minimum_payment = Decimal("60000")
         self.loan.save()

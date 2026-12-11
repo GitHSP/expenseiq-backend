@@ -508,10 +508,25 @@ def list_recurring_payments(user, **kwargs):
     }
 
 
+def _in_currency(user, amount, currency):
+    """(CAD amount, original amount, original currency) for an amount typed in `currency`.
+    Raises ValueError when there's no rate for it."""
+    amt = _to_decimal(amount)
+    code = (currency or "CAD").upper().strip()
+    if code == "CAD":
+        return amt, None, ""
+    from financial_planner.fx import current_rates
+    rate = current_rates(user).get(code)
+    if not rate:
+        raise ValueError(f"No exchange rate for {code} right now, so it can't be saved in {code}.")
+    return (amt / Decimal(str(rate))).quantize(Decimal("0.01")), amt, code
+
+
 def add_recurring_payment(user, label, amount, due_day=None, category="fixed_expense",
-                          is_auto_debit=False, notes="", frequency="monthly", anchor_date=None, ends_on=None, **kwargs):
+                          is_auto_debit=False, notes="", frequency="monthly", anchor_date=None, ends_on=None,
+                          currency="CAD", **kwargs):
     try:
-        amt = _to_decimal(amount)
+        amt, original, code = _in_currency(user, amount, currency)
     except ValueError as e:
         return {"ok": False, "message": str(e)}
     ends = None
@@ -535,6 +550,7 @@ def add_recurring_payment(user, label, amount, due_day=None, category="fixed_exp
         user=user, label=label, amount=amt, due_day=due_day,
         category=category if category in RECURRING_CATEGORIES else "fixed_expense",
         is_auto_debit=bool(is_auto_debit), notes=notes or "", frequency=frequency, anchor_date=anchor, ends_on=ends,
+        original_amount=original, original_currency=code,
     )
     sync_current_month(user)
     how = {"monthly": "every month", "biweekly": "every 2 weeks", "weekly": "every week",
@@ -548,15 +564,20 @@ def add_recurring_payment(user, label, amount, due_day=None, category="fixed_exp
 
 def update_recurring_payment(user, label, new_label=None, amount=None, due_day=None,
                              category=None, is_auto_debit=None, is_active=None,
-                             notes=None, ends_on=None, **kwargs):
+                             notes=None, ends_on=None, currency=None, **kwargs):
     item, error = _find_one(RecurringItem.objects.filter(user=user), "label", label, "recurring payment")
     if error:
         return {"ok": False, "message": error}
 
     try:
-        if amount is not None:
-            item.amount = _to_decimal(amount)
-            item.original_amount, item.original_currency = None, ""   # now a CAD amount
+        if amount is not None or currency:
+            # In the currency given (or the one it was in); CAD clears the original.
+            code = currency or item.original_currency or "CAD"
+            typed = amount if amount is not None else (item.original_amount if item.original_currency == code.upper()
+                                                       else item.amount if code.upper() == "CAD" else None)
+            if typed is None:
+                raise ValueError(f"Give the amount in {code.upper()}.")
+            item.amount, item.original_amount, item.original_currency = _in_currency(user, typed, code)
     except ValueError as e:
         return {"ok": False, "message": str(e)}
     if new_label:
@@ -586,7 +607,9 @@ def update_recurring_payment(user, label, new_label=None, amount=None, due_day=N
 
     return {
         "ok": True,
-        "message": (f"Updated recurring payment '{item.label}' — ${item.amount}{'' if item.is_active else ' (paused)'}"
+        "message": (f"Updated recurring payment '{item.label}' — "
+                    + (f"{item.original_currency} {item.original_amount:,} (≈ ${item.amount})" if item.original_currency else f"${item.amount}")
+                    + f"{'' if item.is_active else ' (paused)'}"
                     + (f"; last payment {last:%b} {last.day}, {last.year}." if last else ".")),
         "recurring_payment": RecurringItemSerializer(item).data,
     }
@@ -2510,7 +2533,8 @@ TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "label": {"type": "string", "description": "Name of the payment or income source, e.g. 'Rent', 'Salary'."},
-                "amount": {"type": "number", "description": "Amount each time (per pay for weekly/biweekly; a monthly estimate for 'varies')."},
+                "amount": {"type": "number", "description": "Amount each time (per pay for weekly/biweekly; a monthly estimate for 'varies'), in `currency`."},
+                "currency": {"type": "string", "description": "Currency the amount is in, e.g. INR for a rupee payment (default CAD). Saved in that currency and converted at today's rate; rupee payments join Transfers to India."},
                 "frequency": {"type": "string", "enum": ["monthly", "biweekly", "weekly", "varies"],
                               "description": "How often: monthly (default), biweekly = every 2 weeks, weekly, or varies (e.g. tips; give a monthly estimate)."},
                 "anchor_date": {"type": "string", "description": "For weekly/biweekly: one recent payday, YYYY-MM-DD."},
@@ -2540,6 +2564,7 @@ TOOL_SCHEMAS = [
                 "is_auto_debit": {"type": "boolean"},
                 "is_active": {"type": "boolean"},
                 "ends_on": {"type": "string", "description": "YYYY-MM-DD last payment, or 'never'"},
+                "currency": {"type": "string", "description": "Currency of amount, e.g. INR (saved in rupees, follows the rate, joins Transfers to India). Without amount: switches the payment to that currency (CAD makes it a plain CAD amount)."},
                 "notes": {"type": "string"},
             },
             "required": ["label"],

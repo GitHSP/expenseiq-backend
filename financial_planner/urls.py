@@ -67,6 +67,7 @@ urlpatterns += [
     path("day/slots/<int:pk>/", day_views.SlotView.as_view(), name="day-slot"),
     path("day/smoke/", day_views.SmokeView.as_view(), name="day-smoke"),
     path("india-transfers/", india.IndiaTransfersView.as_view(), name="india-transfers"),
+    path("india-transfers/sent/", india.IndiaTransferSentView.as_view(), name="india-transfers-sent"),
     path("refresh-rates/", fx.RefreshRatesView.as_view(), name="refresh-rates"),
     path("rates/", fx.RatesView.as_view(), name="rates"),
     path("well/", well.WellView.as_view(), name="well"),
