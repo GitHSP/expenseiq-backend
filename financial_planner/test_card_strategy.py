@@ -223,3 +223,46 @@ class MaxedOutFirstTests(TestCase):
         pays = {r["name"]: D(r["pay"]) for r in split_payments([full, high], D("100"))}
         self.assertEqual(pays["Full"], D("51"))        # 10 minimum + 41 -> 899, under 90%
         self.assertEqual(pays["High"], D("49"))        # the rest to the highest rate
+
+
+class UsageRuleTests(TestCase):
+    """The usage plan as a rule: every month works itself out, months set by hand override it."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+        self.user = get_user_model().objects.create_user(email="ur@example.test", username="ur", password="x-Test-12345")
+        Debt.objects.create(user=self.user, name="Visa", debt_type="credit_card", current_balance=900,
+                            credit_limit=1000, annual_interest_rate="20", minimum_payment=30, due_day=20)
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=3000, category="income", due_day=15)
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def test_rule_runs_on_and_replaces_the_old_list(self):
+        from .usage_plan import _add_months, target_for
+        first = month_start(timezone.localdate())
+        # An old list with a cliff later on.
+        UsageTarget.objects.create(user=self.user, month=_add_months(first, 6), target=60)
+        res = self.api.put("/api/fp/usage-plan/", {"strategy": "usage", "rule": {"start": 90, "step": 3, "floor": 30}},
+                           format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["rule"]["step"], 3)
+        self.assertEqual(target_for(self.user, _add_months(first, 6)), 72)          # 90 - 6x3, not the old 60
+        self.assertEqual(target_for(self.user, _add_months(first, 40)), 30)         # stops at the floor
+        plan = res.data["plan"]
+        self.assertEqual([p["target"] for p in plan[:3]], [90, 87, 84])
+        self.assertEqual(plan[-1]["target"], 30)
+        # One month by hand overrides the rule; the others still follow it.
+        res = self.api.put("/api/fp/usage-plan/", {"targets": {_add_months(first, 1).strftime("%Y-%m"): 89}}, format="json")
+        self.assertEqual([p["target"] for p in res.data["plan"][:3]], [90, 89, 84])
+        self.assertTrue(res.data["plan"][1]["by_hand"])
+        # Next month's Planner follows the rule.
+        from .services import preview_next_month
+        self.assertEqual(preview_next_month(self.user)["card_usage"]["target"], 89)
+        # Cleared: back to the month-by-month list (carried on from the months set by hand).
+        res = self.api.put("/api/fp/usage-plan/", {"rule": None}, format="json")
+        self.assertIsNone(res.data["rule"])
+        self.assertNotIn("by_hand", res.data["plan"][0])
+
+    def test_bad_rule(self):
+        res = self.api.put("/api/fp/usage-plan/", {"rule": {"start": 90, "step": 0}}, format="json")
+        self.assertEqual(res.status_code, 400)

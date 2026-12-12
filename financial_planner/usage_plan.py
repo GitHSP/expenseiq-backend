@@ -28,6 +28,78 @@ class CardStrategy(models.Model):
     MODES = [("avalanche", "Avalanche"), ("usage", "Usage target")]
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="card_strategy")
     mode = models.CharField(max_length=10, choices=MODES, default="avalanche")
+    # The usage plan as a rule: start% in rule_from's month, step% lower each month after,
+    # never below floor% (0: until the cards are paid off). Every month works itself out;
+    # a month saved by hand (UsageTarget) overrides it.
+    rule_start = models.PositiveSmallIntegerField(null=True, blank=True)
+    rule_step = models.PositiveSmallIntegerField(null=True, blank=True)
+    rule_floor = models.PositiveSmallIntegerField(null=True, blank=True)
+    rule_from = models.DateField(null=True, blank=True)
+
+
+def get_rule(user):
+    """The user's usage rule (start, step, floor, from), or None."""
+    cs = CardStrategy.objects.filter(user=user).first()
+    return cs if cs and cs.rule_start and cs.rule_from else None
+
+
+def rule_value(rule, first):
+    """The rule's target for the month starting `first` (None before the rule starts)."""
+    i = (first.year - rule.rule_from.year) * 12 + first.month - rule.rule_from.month
+    if i < 0:
+        return None
+    return max(rule.rule_start - rule.rule_step * i, rule.rule_floor or 0)
+
+
+def target_for(user, first):
+    """That month's usage target: one set by hand for the month, else the rule's, else None."""
+    row = UsageTarget.objects.filter(user=user, month=first).values_list("target", flat=True).first()
+    if row is not None:
+        return row
+    rule = get_rule(user)
+    return rule_value(rule, first) if rule else None
+
+
+def plan_targets(user, today):
+    """The plan from this month on: [(month, target, by_hand)]. With a rule, it runs
+    until the rule reaches its floor (and through any later month set by hand)."""
+    from types import SimpleNamespace
+    first = month_start(today)
+    rows = {t.month: t.target for t in UsageTarget.objects.filter(user=user, month__gte=first)}
+    rule = get_rule(user)
+    if not rule:
+        return [SimpleNamespace(month=m, target=t, by_hand=True) for m, t in sorted(rows.items())]
+    out, m = [], first
+    last = max(rows, default=first)
+    for _ in range(72):
+        v = rule_value(rule, m)
+        out.append(SimpleNamespace(month=m, target=rows.get(m, v), by_hand=m in rows))
+        if m >= last and (v is None or v <= (rule.rule_floor or 0)):
+            break
+        m = _add_months(m, 1)
+    return [t for t in out if t.target is not None]
+
+
+def set_rule(user, start, step, floor=30, today=None):
+    """Save the usage plan as a rule from this month: start%, step% lower a month,
+    never below floor%. Replaces the months saved from this month on (the old list),
+    so nothing stale is left behind. Returns the rule."""
+    from django.utils import timezone
+    try:
+        start, step, floor = (int(round(float(v))) for v in (start, step, floor if floor not in (None, "") else 0))
+    except (TypeError, ValueError):
+        raise ValueError("Give a starting %, how much lower each month, and where to stop.")
+    if not 1 <= start <= 100 or not 1 <= step <= 50 or not 0 <= floor <= start:
+        raise ValueError("Start between 1 and 100%, lower by 1 to 50% a month, and stop between 0% and the start.")
+    first = month_start(today or timezone.localdate())
+    CardStrategy.objects.update_or_create(user=user, defaults={
+        "rule_start": start, "rule_step": step, "rule_floor": floor, "rule_from": first})
+    UsageTarget.objects.filter(user=user, month__gte=first).delete()
+    return {"start": start, "step": step, "floor": floor, "from": first.strftime("%Y-%m")}
+
+
+def clear_rule(user):
+    CardStrategy.objects.filter(user=user).update(rule_start=None, rule_step=None, rule_floor=None, rule_from=None)
 
 
 def get_strategy(user):
@@ -46,7 +118,7 @@ def set_strategy(user, mode, today=None):
         raise ValueError("Pay cards by 'avalanche' or 'usage'.")
     CardStrategy.objects.update_or_create(user=user, defaults={"mode": mode})
     first = month_start(today or timezone.localdate())
-    if mode == "usage" and not UsageTarget.objects.filter(user=user, month__gte=first).exists():
+    if mode == "usage" and not get_rule(user) and not UsageTarget.objects.filter(user=user, month__gte=first).exists():
         filled = step_down(user, DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS, today)
         return {**filled, **continue_plan(user, today)}
     continue_plan(user, today)
@@ -78,8 +150,8 @@ def continue_plan(user, today=None):
     last two months' difference, else 5%) down to 0%. Only in usage mode, and
     only adds months. Returns the months added."""
     from django.utils import timezone
-    if get_strategy(user) != "usage":
-        return {}
+    if get_strategy(user) != "usage" or get_rule(user):
+        return {}                                      # a rule already runs on by itself
     first = month_start(today or timezone.localdate())
     plan = list(UsageTarget.objects.filter(user=user, month__gte=first).order_by("month"))
     if not plan or plan[-1].target == 0:
@@ -101,8 +173,8 @@ def usage_extras(user, year, month, planned, balances=None):
     from django.utils import timezone
     from .models import Debt
     first = date(year, month, 1)
-    t = UsageTarget.objects.filter(user=user, month=first).first()
-    if not t:
+    target = target_for(user, first)
+    if target is None:
         return None
     cards = list(Debt.objects.filter(user=user, debt_type="credit_card", is_active=True))
     if balances is not None:
@@ -115,12 +187,12 @@ def usage_extras(user, year, month, planned, balances=None):
     if not limit:
         return None
     balance = sum((c.current_balance for c in cards if c.credit_limit), Decimal("0"))
-    need = max(balance - limit * t.target / 100, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP)
+    need = max(balance - limit * target / 100, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP)
     out = {}
     for row in split_payments(cards, need, timezone.localdate(), interest_in_balance=balances is not None):
         extra = (Decimal(row["pay"]) - planned.get(row["debt_id"], Decimal("0"))).quantize(Decimal("1"), rounding=ROUND_UP)
         if extra > 0:
-            out[row["debt_id"]] = (extra, t.target)
+            out[row["debt_id"]] = (extra, target)
     return out
 
 
@@ -164,11 +236,15 @@ def card_status(user, today):
             balance += c.current_balance
             limit += c.credit_limit
     usage = float(round(balance / limit * 100, 1)) if limit else None
-    plan = list(UsageTarget.objects.filter(user=user, month__gte=month_start(today)))
+    plan = plan_targets(user, today)
     current = next((t for t in plan if t.month == month_start(today)), None)
+    rule = get_rule(user)
     out = {"cards": rows, "total_balance": str(balance), "total_limit": str(limit) if limit else None,
            "usage_percent": usage,
-           "plan": [{"month": t.month.strftime("%Y-%m"), "target": t.target} for t in plan],
+           "plan": [{"month": t.month.strftime("%Y-%m"), "target": t.target, **({"by_hand": t.by_hand} if rule else {})}
+                    for t in plan],
+           "rule": {"start": rule.rule_start, "step": rule.rule_step, "floor": rule.rule_floor,
+                    "from": rule.rule_from.strftime("%Y-%m")} if rule else None,
            "this_month_target": current.target if current else None,
            "strategy": get_strategy(user)}
     if current and limit:

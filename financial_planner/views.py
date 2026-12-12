@@ -717,6 +717,8 @@ class UsagePlanView(APIView):
     PUT {"targets": {"2026-12": 90, ...}}: set or change months (0 removes one).
     PUT {"step_down": {"start": 90, "step": 5, "months": 6}}: 90, 85, 80...
     PUT {"strategy": "avalanche" | "usage"}: how the Planner pays the cards.
+    PUT {"rule": {"start": 90, "step": 3, "floor": 30}}: the plan as a rule that works out
+    every month by itself (null clears it); months set by hand still override it.
     The month's checklist follows straight away."""
     permission_classes = [IsAuthenticated]
 
@@ -732,16 +734,26 @@ class UsagePlanView(APIView):
     def put(self, request):
         from .day_views import local_now
         from .services import sync_current_month
-        from .usage_plan import set_strategy, set_targets, step_down
+        from .usage_plan import clear_rule, set_rule, set_strategy, set_targets, step_down
         targets, steps, strategy = (request.data.get(k) for k in ("targets", "step_down", "strategy"))
-        if targets is None and steps is None and strategy is None:
-            return Response({"error": "Send targets, step_down or strategy."}, status=status.HTTP_400_BAD_REQUEST)
+        has_rule = "rule" in request.data
+        rule = request.data.get("rule")
+        if targets is None and steps is None and strategy is None and not has_rule:
+            return Response({"error": "Send targets, step_down, rule or strategy."}, status=status.HTTP_400_BAD_REQUEST)
+        if rule is not None and not isinstance(rule, dict):
+            return Response({"error": "rule must be {start, step, floor}."}, status=status.HTTP_400_BAD_REQUEST)
         if targets is not None and not isinstance(targets, dict):
             return Response({"error": "targets must be {month: percent}."}, status=status.HTTP_400_BAD_REQUEST)
         if steps is not None and not isinstance(steps, dict):
             return Response({"error": "step_down must be {start, step, months}."}, status=status.HTTP_400_BAD_REQUEST)
         try:
             with transaction.atomic():
+                if has_rule:                                   # first, so months sent with it override it
+                    if rule is None:
+                        clear_rule(request.user)
+                    else:
+                        set_rule(request.user, rule.get("start"), rule.get("step"), rule.get("floor", 30),
+                                 today=local_now(request.user).date())
                 if targets is not None:
                     set_targets(request.user, targets)
                 if steps is not None:
@@ -778,3 +790,40 @@ class ReadPolicyDocumentsView(APIView):
         res["Cache-Control"] = "no-cache"
         res["X-Accel-Buffering"] = "no"           # pass each line on as it comes
         return res
+
+
+class ExtraPaidView(APIView):
+    """GET: this month card by card (planned, paid, extra, on the statements) and this year's extra.
+    POST {debt_id, amount, paid_on?, note?}: paid extra outside the plan (the balance comes down).
+    DELETE /<id>/: remove one (the amount goes back on the balance)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .day_views import local_now
+        from .extra_paid import extra_summary
+        return Response(extra_summary(request.user, local_now(request.user).date()))
+
+    def post(self, request):
+        from datetime import date as _date
+        from .day_views import local_now
+        from .extra_paid import record_extra
+        from .models import Debt
+        debt = Debt.objects.filter(user=request.user, pk=request.data.get("debt_id")).first()
+        if not debt:
+            return Response({"error": "Pick one of your debts."}, status=status.HTTP_400_BAD_REQUEST)
+        today = local_now(request.user).date()
+        try:
+            paid_on = _date.fromisoformat(str(request.data.get("paid_on") or today.isoformat())[:10])
+            if paid_on > today:
+                raise ValueError("The date can't be in the future.")
+            record_extra(request.user, debt, request.data.get("amount"), paid_on, str(request.data.get("note") or ""))
+        except (ValueError, ArithmeticError, TypeError) as e:
+            msg = str(e) if isinstance(e, ValueError) and str(e) and "Invalid" not in str(e) else "Give an amount like 100."
+            return Response({"error": msg}, status=status.HTTP_400_BAD_REQUEST)
+        return self.get(request)
+
+    def delete(self, request, pk=None):
+        from .extra_paid import undo_extra
+        if not pk or not undo_extra(request.user, pk):
+            return Response({"error": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        return self.get(request)

@@ -438,9 +438,10 @@ def _card_usage_after(user, year, month, balances, desired):
                 if f.get("linked_debt") is not None and f["linked_debt"].id in ids
                 and f["category"] in ("debt_min", "debt_extra")), Decimal("0"))
     after = max(before - paid, Decimal("0"))
-    t = UsageTarget.objects.filter(user=user, month=date(year, month, 1)).first()
+    from .usage_plan import target_for
+    t = target_for(user, date(year, month, 1))
     pct = lambda v: float((v / limit * 100).quantize(Decimal("0.1")))
-    return {"before": pct(before), "after": pct(after), "target": t.target if t else None,
+    return {"before": pct(before), "after": pct(after), "target": t,
             "strategy": get_strategy(user), "balance_after": str(after.quantize(Decimal("0.01"))),
             "limit": str(limit)}
 

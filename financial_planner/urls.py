@@ -5,6 +5,8 @@ urlpatterns = [
     # ── Debts ──
     path('debts/',              views.DebtListCreateView.as_view(),              name='fp-debt-list'),
     path('insights/',           views.InsightsView.as_view(),                    name='fp-insights'),
+    path('extra-paid/',         views.ExtraPaidView.as_view(),                   name='fp-extra-paid'),
+    path('extra-paid/<int:pk>/', views.ExtraPaidView.as_view(),                  name='fp-extra-paid-one'),
     path('usage-plan/',         views.UsagePlanView.as_view(),                   name='fp-usage-plan'),
     path('credit/',             views.CreditScoreView.as_view(),                 name='fp-credit'),
     path('before-payday/',      views.BeforePaydayView.as_view(),                name='fp-before-payday'),

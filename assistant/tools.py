@@ -1347,18 +1347,55 @@ def get_card_status(user, **kwargs):
     return {"ok": True, **card_status(user, local_now(user).date())}
 
 
-def set_card_usage_plan(user, targets=None, step_down=None, strategy=None, **kwargs):
+def get_extra_paid(user, **kwargs):
+    """This month card by card: planned, paid, extra over the plan, still to pay, and
+    whether the payments show on the bank statements; plus the extra paid this year."""
+    from financial_planner.day_views import local_now
+    from financial_planner.extra_paid import extra_summary
+    return {"ok": True, **extra_summary(user, local_now(user).date()),
+            "note": "extra = paid minus planned (negative: paid less than planned). check: matches / differs "
+                    "(statements cover the month and don't add up) / waiting (statements don't reach this far yet)."}
+
+
+def add_extra_payment(user, debt, amount, paid_on=None, note="", **kwargs):
+    """Paid extra on a debt outside the Planner's payments: its balance comes down now."""
+    from datetime import date as _date
+    from financial_planner.day_views import local_now
+    from financial_planner.extra_paid import record_extra
+    found, error = _find_one(Debt.objects.filter(user=user, is_active=True), "name", debt, "debt")
+    if error:
+        return {"ok": False, "message": error}
+    today = local_now(user).date()
+    try:
+        when = _date.fromisoformat(str(paid_on)[:10]) if paid_on else today
+        if when > today:
+            return {"ok": False, "message": "The date can't be in the future."}
+        x = record_extra(user, found, _to_decimal(amount, "amount"), when, str(note or ""))
+    except ValueError as e:
+        return {"ok": False, "message": str(e)}
+    found.refresh_from_db()
+    return {"ok": True, "message": f"Recorded ${x.amount} extra on {found.name} ({when:%b} {when.day}). "
+                                   f"Balance now ${found.current_balance}.",
+            "balance": str(found.current_balance)}
+
+
+def set_card_usage_plan(user, targets=None, step_down=None, strategy=None, rule=None, **kwargs):
     """Monthly card usage targets ({"2026-12": 90, ...} or a step down like
     90% then 5% less a month), and/or how the Planner pays the cards."""
     from django.db import transaction
     from financial_planner.day_views import local_now
     from financial_planner.services import sync_current_month
-    from financial_planner.usage_plan import set_strategy, set_targets, step_down as make_steps
-    if not targets and not step_down and not strategy:
+    from financial_planner.usage_plan import set_rule, set_strategy, set_targets, step_down as make_steps
+    if not targets and not step_down and not strategy and not rule:
         return {"ok": False, "message": "Give the months and targets (e.g. {\"2026-12\": 90}), a step down, or a strategy."}
     saved, parts = {}, []
     try:
         with transaction.atomic():
+            if rule:
+                r = rule if isinstance(rule, dict) else {}
+                saved_rule = set_rule(user, r.get("start"), r.get("step"), r.get("floor", 30), today=local_now(user).date())
+                parts.append(f"plan set to {saved_rule['start']}% this month, {saved_rule['step']}% lower each month, "
+                             f"stopping at {saved_rule['floor']}% - every month works itself out")
             if targets:
                 if not isinstance(targets, dict):
                     return {"ok": False, "message": "targets must be {month: percent}."}
@@ -1690,7 +1727,7 @@ def get_net_worth(user, **kwargs):
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
     "get_daily_brief": get_daily_brief, "get_encouragement": get_encouragement,
-    "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
+    "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "get_extra_paid": get_extra_paid, "add_extra_payment": add_extra_payment, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
     "get_exchange_rates": get_exchange_rates,
     "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
@@ -1741,6 +1778,7 @@ TOOL_HANDLERS = {
 # Tools whose successful result should be surfaced to the frontend as an
 # "action" (so the UI can show a toast / refresh the relevant screen).
 MUTATING_TOOLS = {
+    "add_extra_payment",
     "add_expense", "update_expense", "delete_expense", "delete_transactions",
     "add_income",
     "add_debt", "update_debt", "delete_debt",
@@ -1895,6 +1933,22 @@ TOOL_SCHEMAS = [
             "topic": {"type": "string", "enum": ["smoking", "drinking", "mind", "life"]}}},
     },
     {
+        "name": "get_extra_paid",
+        "description": ("'Did I pay extra this month?': per card (and loan) this month, what the Planner planned, what was "
+                        "paid (ticked at the amount paid, plus extra payments), the extra over the plan, still to pay, and "
+                        "whether it shows on the bank statements; plus the extra paid each month this year."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "add_extra_payment",
+        "description": ("The user paid extra on a card or loan outside the Planner's payments ('I paid $100 extra on Scotia'): "
+                        "records it and lowers that debt's balance now. Not for a planned payment: tick that instead. "
+                        "paid_on: YYYY-MM-DD if not today."),
+        "input_schema": {"type": "object", "properties": {
+            "debt": {"type": "string"}, "amount": {"type": "number"}, "paid_on": {"type": "string"},
+            "note": {"type": "string"}}, "required": ["debt", "amount"]},
+    },
+    {
         "name": "get_card_status",
         "description": ("Credit cards now: each card's balance, limit and usage %, all cards together, the monthly usage "
                         "plan (targets by month) and how much must come off the cards to be under this month's target. "
@@ -1907,7 +1961,9 @@ TOOL_SCHEMAS = [
         "name": "set_card_usage_plan",
         "description": ("Save monthly targets for total card usage, e.g. 'December 90%, January 85%, February 80%' -> "
                         "{\"2026-12\": 90, \"2027-01\": 85, \"2027-02\": 80}. A target of 0 removes that month. "
-                        "'5% less every month from 90%' -> step_down {start: 90, step: 5}. "
+                        "'Start at 90% and go 3% lower every month, stop at 30%' -> rule {start: 90, step: 3, floor: 30}: "
+                        "the plan then works out every month by itself (preferred over step_down; months set with targets "
+                        "override it). '5% less every month from 90%' for a fixed few months -> step_down {start: 90, step: 5}. "
                         "strategy: how the Planner pays the cards beyond the minimums: 'avalanche' (all the surplus to the "
                         "highest-rate card) or 'usage' (enough on each card to be under that month's target)."),
         "input_schema": {"type": "object", "properties": {
@@ -1917,6 +1973,10 @@ TOOL_SCHEMAS = [
                 "start": {"type": "number", "description": "This month's target %"},
                 "step": {"type": "number", "description": "How much lower each month, in %"},
                 "months": {"type": "integer", "description": "How many months (default 6)"}}},
+            "rule": {"type": "object", "properties": {
+                "start": {"type": "number", "description": "This month's target %"},
+                "step": {"type": "number", "description": "How much lower each month, in %"},
+                "floor": {"type": "number", "description": "Where it stops, in % (0 = until paid off; default 30)"}}},
             "strategy": {"type": "string", "enum": ["avalanche", "usage"]}}},
     },
     {
