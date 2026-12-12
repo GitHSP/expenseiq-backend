@@ -156,6 +156,20 @@ def _generated_key(item):
     return None
 
 
+def _balance_set_since(user, debt_id, when):
+    """The debt's balance was typed in (by the user or Aurora) after `when`: that
+    balance is what's owed now, so it already has any payment made before it.
+    (Ticking, interest and statement imports don't count.)"""
+    from activity.models import ActivityLog
+    for log in ActivityLog.objects.filter(user=user, area="debt", object_id=debt_id, action="updated",
+                                          source__in=("app", "assistant"), created_at__gt=when):
+        if log.reason:
+            continue                                   # ticking, a statement change, etc.: not typed in
+        if any(c.get("field") == "current_balance" for c in (log.changes or [])):
+            return True
+    return False
+
+
 def still_to_come_off(user, today=None):
     """This month's debt payments the balance doesn't show yet: unticked ones, and
     ticked ones whose payment hasn't reached the balance. {debt_id: [(label, amount, ticked)]}"""
@@ -178,6 +192,8 @@ def still_to_come_off(user, today=None):
                     .order_by("-period_end").values_list("period_end", flat=True).first())
             if last and item.completed_at and last >= timezone.localtime(item.completed_at).date():
                 continue                               # a statement since then has it
+            if item.completed_at and _balance_set_since(user, item.linked_debt_id, item.completed_at):
+                continue                               # the balance was set by hand since: it has it
         out.setdefault(item.linked_debt_id, []).append((item.label, amount, item.is_completed))
     return out
 

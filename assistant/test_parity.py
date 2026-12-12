@@ -152,3 +152,28 @@ class CardPlanMatchesThePlannerTests(TestCase):
         self.assertEqual(D(months[1]["pay_off"]), jan.quantize(D("1"), rounding="ROUND_UP"))
         self.assertAlmostEqual(months[1]["usage_after"], nxt["card_usage"]["after"], places=0)
         self.assertGreater(len(months), 12)            # still goes on past the Planner's 12 months
+
+
+class HandSetBalanceTests(TestCase):
+    """Ticked "paid, balance not changed" and then the balance typed in (by hand or
+    Aurora) with the payment already off: next month doesn't take it off again."""
+
+    def test_typed_balance_has_the_payment(self):
+        from unittest import mock
+        from activity.context import activity_context
+        from financial_planner.models import ChecklistItem
+        from financial_planner.services import (get_or_create_month_plan, projected_balances,
+                                                toggle_checklist_item)
+        user = get_user_model().objects.create_user(email="hs@example.test", username="hs", password="x-Test-12345")
+        card = Debt.objects.create(user=user, name="Card A", debt_type="credit_card", current_balance=D("1000"),
+                                   credit_limit=D("2000"), annual_interest_rate=D("0"), minimum_payment=D("100"), due_day=20)
+        today = date(2026, 12, 12)
+        with mock.patch("django.utils.timezone.localdate", return_value=today):
+            plan, _ = get_or_create_month_plan(user, 2026, 12)
+            item = ChecklistItem.objects.get(monthly_plan=plan, linked_debt=card)
+            toggle_checklist_item(item, adjust=False)           # paid; waiting for the statement
+            self.assertEqual(projected_balances(user, today)[card.id], D("1000") - item.amount)
+            with activity_context(source="assistant"):
+                card.current_balance = D("1000") - item.amount   # typed in, payment already off
+                card.save()
+            self.assertEqual(projected_balances(user, today)[card.id], D("1000") - item.amount)
