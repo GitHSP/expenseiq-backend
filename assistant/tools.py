@@ -2128,7 +2128,8 @@ TOOL_SCHEMAS = [
     {
         "name": "plan_card_payments",
         "description": (
-            "A credit-card payoff plan from the real statement balances, interest rates, minimums and due dates: "
+            "A credit-card payoff plan from the cards' Planner balances (the same as the Planner), interest rates, "
+            "minimums and due dates, with each month's balance (month_by_month: what's paid and what's owed after, per card): "
             "what to pay on each card this month, how much clears each card (and avoids interest), months to "
             "debt-free and interest paid vs paying minimums only. With monthly_budget, plans for that amount; "
             "without, shows minimums + $200 / $500 / $1000."

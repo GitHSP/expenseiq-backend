@@ -336,16 +336,22 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
     from financial_planner.models import Debt
     from financial_planner.usage_plan import statement_floor
 
-    cards = []
+    cards, done = [], set()
     for a in Account.objects.filter(user=user, kind="credit_card").select_related("debt"):
         card = _card(a)
         if not card["statement_balance"]:
             continue
-        balance = max(Decimal(card["estimated_balance"]), D0)
+        if a.debt and (a.debt_id in done or not a.debt.is_active):
+            continue                                   # one row per card (and not a paid-off one)
+        # The Planner balance is the card's balance now (the same as the Planner, Card usage and
+        # the rest of Aurora); the statement estimate only for a card the Planner doesn't have.
+        balance = max(a.debt.current_balance if a.debt else Decimal(card["estimated_balance"]), D0)
+        if a.debt:
+            done.add(a.debt_id)
         apr = a.debt.annual_interest_rate if a.debt else None
         minimum = Decimal(card["minimum_payment"]) if card["minimum_payment"] else (a.debt.minimum_payment if a.debt else None)
         floor = statement_floor(a.debt) if a.debt else None
-        cards.append({"name": a.name, "balance": balance, "apr": apr, "minimum": minimum or max(Decimal("10"), balance * Decimal("0.03")),
+        cards.append({"name": a.debt.name if a.debt else a.name, "balance": balance, "apr": apr, "minimum": minimum or max(Decimal("10"), balance * Decimal("0.03")),
                       "floor": floor,
                       "min_share": (minimum / Decimal(card["statement_balance"])) if minimum and Decimal(card["statement_balance"]) > 0 else Decimal("0.03"),
                       "due": card["payment_due"], "statement_balance": Decimal(card["statement_balance"]),
@@ -379,9 +385,9 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
         share = max(c["min_share"] - c["apr"] / 1200, Decimal("0.01"))
         return min(balance, max(Decimal("10"), interest + balance * share))
 
-    def simulate(pay_per_month, avalanche=True):
+    def simulate(pay_per_month, avalanche=True, track=None):
         """Months to clear every card and interest paid. pay_per_month None =
-        minimums only."""
+        minimums only. track: a list that gets each month's balances after paying."""
         bal = {c["name"]: c["balance"] for c in cards}
         interest_total, months, first = D0, 0, None
         while any(v > 0 for v in bal.values()) and months < 600:
@@ -405,6 +411,9 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
                 bal[c["name"]] -= p; left -= p; plan[c["name"]] += p
             if first is None:
                 first = plan
+            if track is not None:
+                track.append({"bal": dict(bal),
+                              "paid": sum(plan.values(), D0)})
         return months, interest_total, first
 
     min_months, min_interest, _ = simulate(None, avalanche=False)
@@ -429,6 +438,7 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
                           "total_interest": _money(min_interest)},
         "assumed_apr_for": missing_apr,
         "method": "Avalanche: every card gets its minimum, everything extra goes to the highest interest rate.",
+        "balances_from": "Planner (the cards' balances now, the same as the Planner and Card usage)",
     }
     # This month at least: the minimums, or more on a card that's gone up since its statement.
     required = sum((max(c["minimum"], c["floor"]["floor"]) if c.get("floor") else c["minimum"] for c in cards), D0)
@@ -439,8 +449,17 @@ def plan_card_payments(user, monthly_budget=None, **kwargs):
     budgets = [budget] if budget else [required + Decimal(x) for x in (200, 500, 1000)]
     result["plans"] = []
     for b in budgets:
-        months, interest, first = simulate(b)
+        track = []
+        months, interest, first = simulate(b, track=track)
+        start = date.today().replace(day=1)
+        by_month = []
+        for n, t in enumerate(track[:60]):
+            y, m = divmod(start.month - 1 + n, 12)
+            by_month.append({"month": f"{start.year + y}-{m + 1:02d}", "paid": _money(t["paid"]),
+                             "owed_after": _money(sum(t["bal"].values(), D0)),
+                             "cards": {k: _money(v) for k, v in t["bal"].items()}})
         result["plans"].append({
+            "month_by_month": by_month,
             "monthly_payment": _money(b), "months_to_debt_free": months if months < 600 else "600+",
             "debt_free_by": (date.today().replace(day=1) + timedelta(days=31 * months)).strftime("%B %Y") if months < 600 else None,
             "total_interest": _money(interest),

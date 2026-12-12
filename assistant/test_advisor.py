@@ -180,6 +180,17 @@ class PlanAndReviewTests(Base):
         self.assertGreater(Decimal(plan["interest_saved_vs_minimums"]), 0)
         self.assertFalse(plan_card_payments(self.user, monthly_budget=50)["ok"])   # below the minimums
 
+    def test_plan_starts_from_the_planner_balance(self):
+        Debt.objects.filter(name="CIBC Visa").update(current_balance=2500)     # paid since the statement
+        p = plan_card_payments(self.user, monthly_budget=500)
+        owed = {c["name"]: c["owed_now_estimate"] for c in p["cards"]}
+        self.assertEqual(owed["CIBC Visa"], "2500.00")                        # the Planner's name and balance
+        self.assertEqual(p["total_owed"], "3300.00")
+        months = p["plans"][0]["month_by_month"]
+        self.assertEqual(months[0]["paid"], "500.00")
+        self.assertLess(Decimal(months[1]["owed_after"]), Decimal(months[0]["owed_after"]))
+        self.assertEqual(months[-1]["owed_after"], "0.00")
+
     def test_monthly_review_compares_months(self):
         st = self.statement(self.chq, date(2026, 8, 1), date(2026, 9, 30))
         self.tx(st, date(2026, 8, 3), "Payroll", "3000")
