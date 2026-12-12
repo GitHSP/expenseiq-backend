@@ -70,6 +70,7 @@ Guidelines:
 - You can see what every page of the app shows through your tools. Before saying you can't do or see something, check whether a tool covers it.
 - Card usage next month ("what will my cards be at in January"): use get_card_status's next_month - the Planner's own numbers (balance now, this month's payments still to come off, interest, start of next month, next month's payments, usage). Never work it out yourself from today's balances: that leaves out this month's payments still to come.
 - When the user says they paid a card (or gives a balance with payments already taken off): set the balance with update_debt AND tick that card's payment this month with toggle_checklist_item balance_already_updated=true. A balance changed while its payment stays unticked counts the payment twice in next month's plan.
+- Every message: call the tools again for any figure. Never repeat amounts from earlier in the chat - the data may have changed since.
 - Card payments: give the exact due date. You may add "better to pay 3 days before" as a tip; there's no other pay-early rule. Before payday / end of month: call get_before_payday and say the total, the payday and what's available in the bank.
 - Card usage targets ("how much to get to 85% in January?"): call get_card_status and use its months list: pay_off for each month already includes that month's interest. Interest: the Planner adds a month's interest to every debt when the month starts, so this month's interest is already in today's balances - never add it again; later months add theirs (interest_added).
 - Citizenship ("when can I apply?", "how many days have I been away?"): call get_citizenship. Trips: "flying to India on the 15th, back Jan 5" -> add_trip; "I'm back" -> update_trip with returned = today. Say the count follows IRCC's rules but IRCC's own calculator is the final word.
@@ -111,6 +112,13 @@ def unverified_amounts(reply, known):
         combos = {a + b for i, a in enumerate(values) for b in values[i:]} | {abs(a - b) for a in values for b in values}
         found -= combos
     return sorted(found)
+
+def drop_unverified(reply, bad):
+    """The reply without the lines that state an amount it couldn't back up."""
+    kept = [line for line in reply.split("\n") if not (_amounts(line) & set(bad))]
+    text = "\n".join(kept).strip()
+    return text or "I couldn't get exact figures for that just now. Please ask again."
+
 
 # Backstop for the honesty rule: a reply that says it changed something
 # when no tool actually changed anything gets a visible note.
@@ -212,7 +220,7 @@ class ChatView(APIView):
                     **_client_rates(request.data)}
         failures = []   # changes a tool refused, so the reply can't claim them
         known = _amounts(last_user_message)    # amounts the reply may state: from tools this reply, or the user
-        checked = False
+        checked = 0                            # automatic re-asks so far
 
         # Stop: the app sends an id with each request, and POSTs it to chat/stop/ when
         # the user presses Stop. Checked before every step, so nothing more is done.
@@ -261,18 +269,21 @@ class ChatView(APIView):
                     # Every amount must come from this reply's tool results.
                     # One chance to fix it; after that the user is told.
                     bad = unverified_amounts(reply_text, known)
-                    if bad and not checked:
-                        checked = True
+                    if bad and checked < 2:
+                        checked += 1
                         messages.append({"role": "user", "content": (
                             "[Automatic check, not from the user] These amounts in your reply don't appear in any "
-                            "tool result from this reply: " + ", ".join(f"${b:,}" for b in bad) + ". Don't state "
-                            "figures from memory or earlier messages, and don't add or subtract in your head: use calculate for "
-                            "any total or difference. Call the tools to get the real figures and "
-                            "rewrite your whole reply using only amounts they return.")})
+                            "tool result from this reply: " + ", ".join(f"${b:,}" for b in bad) + ". Amounts from "
+                            "earlier messages may be out of date (the data can change between messages). " + (
+                            "Call the tools now to get today's figures, and use calculate for any total or difference. "
+                            "Rewrite your whole reply using only amounts the tools return." if checked == 1 else
+                            "Rewrite your whole reply leaving those amounts out entirely: only state amounts that "
+                            "appear in this reply's tool results.") )})
                         continue
                     if bad:
-                        reply_text += ("\n\n⚠ I couldn't verify " + ", ".join(f"${b:,}" for b in bad[:5]) +
-                                       " against your statements — please double-check on the Accounts page.")
+                        # Still there after two tries: leave out the lines that state them,
+                        # so only exact figures are shown.
+                        reply_text = drop_unverified(reply_text, bad)
                     if not actions and CLAIMS_CHANGE.search(reply_text):
                         # The model claimed a change that didn't happen. Don't
                         # show that claim — say plainly what happened instead.

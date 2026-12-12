@@ -246,9 +246,14 @@ class GroundingCheckTests(SearchTransactionsToolTests):
         self.assertEqual(calls, 3)
         self.assertEqual(reply, "You spent **$17.85** on coffee ($10.75 on CIBC Visa).")
 
-    def test_amount_still_unverified_is_flagged(self):
-        reply, calls = self.chat(["You spent $27.38 on coffee.", "You spent $27.38 on coffee."])
-        self.assertIn("couldn't verify $27.38", reply)
+    def test_amount_still_unverified_is_left_out(self):
+        # Two re-asks; still there: the line with it is dropped, only exact figures shown.
+        reply, calls = self.chat(["You spent $27.38 on coffee.", "You spent $27.38 on coffee.",
+                                  "Coffee this month:\nYou spent $27.38 on coffee.\nMostly on CIBC Visa: $10.75."])
+        self.assertEqual(calls, 4)
+        self.assertNotIn("27.38", reply)
+        self.assertNotIn("verify", reply)
+        self.assertIn("$10.75", reply)
 
     def test_sums_and_user_amounts_pass(self):
         reply, calls = self.chat(["Coffee: $17.85 in total, $10.75 + $2.10 + $5.00 = $17.85."])
