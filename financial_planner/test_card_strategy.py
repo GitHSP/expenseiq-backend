@@ -46,9 +46,10 @@ class CardStrategyTests(TestCase):
         from .services import sync_current_month
         sync_current_month(self.user)
         items = self.items()
-        # 250 to come off: minimums 55, the other 195 to the 29.99% card.
-        self.assertEqual(items[("Store Card", "debt_min")], Decimal("220.00"))
-        self.assertEqual(items[("Visa", "debt_min")], Decimal("30.00"))
+        # 250 to come off: minimums 55; Visa is at 95%, so 21 more gets it to 899 (under 90%);
+        # the other 174 to the 29.99% card.
+        self.assertEqual(items[("Store Card", "debt_min")], Decimal("199.00"))
+        self.assertEqual(items[("Visa", "debt_min")], Decimal("51.00"))
 
     def test_no_target_this_month_falls_back_to_avalanche(self):
         # Targets only from next month (so none are filled in): this month is avalanche.
@@ -148,16 +149,16 @@ class NextMonthFromProjectedBalancesTests(TestCase):
 
     def test_this_months_payments_arent_asked_for_again(self):
         plan, _ = get_or_create_current_plan(self.user)
-        # This month: 1,850 -> 1,600 (80%): 250 off, Store 220 + Visa 30.
-        # Next month starts at 680 + 2% = 693.60 and 920 + 1% = 929.20 -> 1,622.80; 75% is 1,500: 123 off.
+        # This month: 1,850 -> 1,600 (80%): 250 off, Visa 51 (95% -> under 90%) + Store 199.
+        # Next month starts at 701 + 2% = 715.02 and 899 + 1% = 907.99 -> 1,623.01; 75% is 1,500: 124 off.
         cards = self.cards()
         self.assertEqual(cards["Visa"], Decimal("30.00"))
-        self.assertEqual(cards["Store Card"], Decimal("93"))           # 123 - Visa's 30
+        self.assertEqual(cards["Store Card"], Decimal("94"))           # 124 - Visa's 30
         # Paid without changing the balance: still counted as paid.
         item = plan.checklist_items.get(linked_debt=self.store)
         from .services import toggle_checklist_item
         toggle_checklist_item(item, adjust=False)
-        self.assertEqual(self.cards()["Store Card"], Decimal("93"))
+        self.assertEqual(self.cards()["Store Card"], Decimal("94"))
 
 
 class NextMonthMeetsItsTargetTests(TestCase):
@@ -204,3 +205,21 @@ class NextMonthMeetsItsTargetTests(TestCase):
         self.assertLessEqual(usage["after"], 85)
         self.assertGreater(usage["before"], 85)
         self.assertIn("expected: $50 below next statement", labels["Card A"])
+
+
+class MaxedOutFirstTests(TestCase):
+    """Extra card money goes to cards at 90%+ first (just enough to get them under), then the highest rate."""
+
+    def test_maxed_card_first_then_highest_rate(self):
+        from decimal import Decimal as D
+        from django.contrib.auth import get_user_model
+        from financial_planner.models import Debt
+        from financial_planner.usage_plan import split_payments
+        u = get_user_model().objects.create_user(email="mx@example.test", username="mx", password="x-Test-12345")
+        full = Debt.objects.create(user=u, name="Full", debt_type="credit_card", current_balance=D("950"),
+                                   credit_limit=D("1000"), annual_interest_rate=D("10"), minimum_payment=D("10"))
+        high = Debt.objects.create(user=u, name="High", debt_type="credit_card", current_balance=D("500"),
+                                   credit_limit=D("1000"), annual_interest_rate=D("29"), minimum_payment=D("10"))
+        pays = {r["name"]: D(r["pay"]) for r in split_payments([full, high], D("100"))}
+        self.assertEqual(pays["Full"], D("51"))        # 10 minimum + 41 -> 899, under 90%
+        self.assertEqual(pays["High"], D("49"))        # the rest to the highest rate

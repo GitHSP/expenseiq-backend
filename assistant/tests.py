@@ -570,9 +570,9 @@ class CardUsagePlanTests(TestCase):
             self.assertEqual(s["this_month_target"], 90)
             self.assertEqual(s["to_pay_off_this_month"], "100")          # 1,900 -> under 1,800
             self.assertEqual([p["target"] for p in s["plan"]], [90, 85, 80])
-            # Minimums first (30 + 30), the other 40 to one card: 100 off in all.
+            # Minimums first (30 + 30); both at 95%: 21 gets one to 899 (under 90%), the last 19 to the other.
             self.assertEqual(sum(int(p["pay"]) for p in s["payments"]), 100)
-            self.assertEqual(sorted(int(p["pay"]) for p in s["payments"]), [30, 70])
+            self.assertEqual(sorted(int(p["pay"]) for p in s["payments"]), [49, 51])
             self.assertIn("cards", get_daily_brief(user))
         self.assertFalse(set_card_usage_plan(user, {"Dec": 90})["ok"])
         self.assertFalse(set_card_usage_plan(user, {"2026-12": 150})["ok"])

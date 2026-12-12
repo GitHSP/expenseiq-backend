@@ -5,7 +5,7 @@ card's balance, limit and usage, all cards together, and how much has to
 come off the cards to be under this month's target.
 """
 from datetime import date
-from decimal import ROUND_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
 from django.conf import settings
 from django.db import models
@@ -322,17 +322,31 @@ def statement_floor(debt, today=None, interest_in_balance=False):
             "aim": aim, "floor": floor}
 
 
+MAXED_OUT = Decimal("90")      # % of a card's limit that counts as maxed out
+
+
 def split_payments(cards, need, today=None, interest_in_balance=False):
     """What to pay each card this month so the cards come down by `need`: every
-    card gets its minimum, then the rest goes to the highest interest rate first
-    (never more than a card owes). Cards without a limit just get their minimum.
+    card gets its minimum, then the rest goes to cards at 90%+ of their limit
+    (enough to get each under 90%, the fullest first), then to the highest
+    interest rate first (never more than a card owes). Cards without a limit just get their minimum.
     Every card gets at least enough to end $50 below its last statement."""
     floors = {c.id: statement_floor(c, today, interest_in_balance) for c in cards}
     pay = {c.id: min(max(c.minimum_payment, floors[c.id]["floor"] if floors[c.id] else 0),
                      c.current_balance + (floors[c.id]["interest"] if floors[c.id] else 0))
            for c in cards}
     left = need - sum((pay[c.id] for c in cards if c.credit_limit), Decimal("0"))
-    for c in sorted((c for c in cards if c.credit_limit), key=lambda c: -c.annual_interest_rate):
+    # Cards still at 90% or more of their limit first (the fullest first), just enough to get
+    # each under 90%: a maxed-out card weighs most on the credit score. Then highest rate first.
+    limited = [c for c in cards if c.credit_limit]
+    for c in sorted(limited, key=lambda c: -(c.current_balance / c.credit_limit)):
+        if left <= 0:
+            break
+        under = (c.credit_limit * MAXED_OUT / 100).quantize(Decimal("1"), rounding=ROUND_DOWN) - 1   # whole dollars
+        extra = min(left, max(c.current_balance - pay[c.id] - under, Decimal("0")))
+        pay[c.id] += extra
+        left -= extra
+    for c in sorted(limited, key=lambda c: -c.annual_interest_rate):
         if left <= 0:
             break
         extra = min(left, c.current_balance - pay[c.id])
