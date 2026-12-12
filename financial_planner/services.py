@@ -156,15 +156,14 @@ def _generated_key(item):
     return None
 
 
-def projected_balances(user, today=None):
-    """Each debt's balance at the start of next month: what's still to come off
-    this month (unpaid payments, and paid ones the balance doesn't show yet),
-    then a month of interest. {debt_id: balance}"""
+def still_to_come_off(user, today=None):
+    """This month's debt payments the balance doesn't show yet: unticked ones, and
+    ticked ones whose payment hasn't reached the balance. {debt_id: [(label, amount, ticked)]}"""
     from expenses.models import Statement
     from .models import ChecklistItem, Debt
     today = today or timezone.localdate()
     debts = {d.id: d for d in Debt.objects.filter(user=user, is_active=True)}
-    bal = {i: d.current_balance for i, d in debts.items()}
+    out = {}
     items = ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=today.year,
                                          monthly_plan__month=today.month, category__in=("debt_min", "debt_extra"),
                                          linked_debt_id__in=list(debts))
@@ -179,7 +178,20 @@ def projected_balances(user, today=None):
                     .order_by("-period_end").values_list("period_end", flat=True).first())
             if last and item.completed_at and last >= timezone.localtime(item.completed_at).date():
                 continue                               # a statement since then has it
-        bal[item.linked_debt_id] -= amount
+        out.setdefault(item.linked_debt_id, []).append((item.label, amount, item.is_completed))
+    return out
+
+
+def projected_balances(user, today=None):
+    """Each debt's balance at the start of next month: what's still to come off
+    this month (unpaid payments, and paid ones the balance doesn't show yet),
+    then a month of interest. {debt_id: balance}"""
+    from .models import Debt
+    today = today or timezone.localdate()
+    debts = {d.id: d for d in Debt.objects.filter(user=user, is_active=True)}
+    bal = {i: d.current_balance for i, d in debts.items()}
+    for debt_id, rows in still_to_come_off(user, today).items():
+        bal[debt_id] -= sum((a for _, a, _ in rows), Decimal("0.00"))
     out = {}
     for i, d in debts.items():
         b = max(bal[i], Decimal("0.00"))

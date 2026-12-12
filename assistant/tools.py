@@ -703,7 +703,7 @@ def add_checklist_item(user, label, amount=None, category="fixed_expense",
     }
 
 
-def toggle_checklist_item(user, label, **kwargs):
+def toggle_checklist_item(user, label, balance_already_updated=False, **kwargs):
     today = date.today()
     plan = MonthlyPlan.objects.filter(user=user, year=today.year, month=today.month).first()
     if not plan:
@@ -713,7 +713,11 @@ def toggle_checklist_item(user, label, **kwargs):
     if error:
         return {"ok": False, "message": error}
 
-    item, debt, fund = _toggle_checklist_item(item)
+    # Paid, and the card's balance was already set to after it: don't take it off again.
+    item, debt, fund = _toggle_checklist_item(item, adjust=not balance_already_updated)
+    if item.is_completed and balance_already_updated:
+        item.balance_adjusted = True               # the balance already shows it: nothing more comes off
+        item.save(update_fields=["balance_adjusted"])
     state = "completed" if item.is_completed else "un-completed"
 
     return {
@@ -1667,6 +1671,15 @@ def get_debt_outlook(user, budget=None, target_months=None, extra_per_month=None
     return {"ok": True, **out}
 
 
+def get_savings_overview(user, **kwargs):
+    """The Savings page: what goes into savings each month (emergency fund, RDs, chits, the
+    savings part of premiums), each RD and chit in detail, insurance as long-term goals."""
+    from financial_planner.day_views import local_now
+    from financial_planner.investments import savings_overview
+    return {"ok": True, **savings_overview(user, local_now(user).date()),
+            "note": "Amounts are in each one's own currency; convert with get_exchange_rates before adding them up."}
+
+
 def get_net_worth(user, **kwargs):
     """What you own minus what you owe: banks (latest statements), investments (own currency), debts, trend."""
     from financial_planner.views import net_worth
@@ -1681,7 +1694,7 @@ TOOL_HANDLERS = {
     "calculate": calculate,
     "get_exchange_rates": get_exchange_rates,
     "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
-    "get_debt_outlook": get_debt_outlook, "get_net_worth": get_net_worth,
+    "get_debt_outlook": get_debt_outlook, "get_net_worth": get_net_worth, "get_savings_overview": get_savings_overview,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -1836,6 +1849,13 @@ TOOL_SCHEMAS = [
             "budget": {"type": "number", "description": "Monthly amount in CAD for all debts"},
             "target_months": {"type": "integer", "description": "Debt-free in this many months"},
             "extra_per_month": {"type": "number"}, "lump_sum": {"type": "number"}}},
+    },
+    {
+        "name": "get_savings_overview",
+        "description": ("The Savings page: how much goes into savings each month and where (emergency fund, RDs, chits, "
+                        "the savings part of insurance premiums), each RD's and chit's paid-in, interest and maturity, "
+                        "and insurance policies as long-term goals, with the share of income saved."),
+        "input_schema": {"type": "object", "properties": {}},
     },
     {
         "name": "get_net_worth",
@@ -2477,12 +2497,15 @@ TOOL_SCHEMAS = [
         "description": (
             "Mark a checklist item done (or undo it), found by matching its label. Ticking a "
             "debt payment reduces that debt's balance; ticking a savings item adds to the "
-            "emergency fund — this happens automatically."
+            "emergency fund — this happens automatically. balance_already_updated: the payment "
+            "was made and the debt's balance was already set to after it, so tick it without lowering "
+            "the balance again."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "label": {"type": "string", "description": "Label (or part of it) to find the checklist item."},
+                "balance_already_updated": {"type": "boolean"},
             },
             "required": ["label"],
         },

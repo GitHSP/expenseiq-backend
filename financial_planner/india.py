@@ -74,31 +74,11 @@ def rupee_payments(user, today):
     return sorted(out, key=lambda r: (r["due_day"] or 0, r["label"]))
 
 
-def paydays(user, start, end):
-    """[(date, CAD amount)] for the main paycheque, start..end: the income with the
-    biggest single amount (as on the Cash flow page). Tips and small side income
-    aren't paydays to send money on."""
-    from .services import _desired_items
-    seen = []
-    y, m = start.year, start.month
-    while date(y, m, 1) <= end:
-        desired, _ = _desired_items(user, y, m)
-        last = monthrange(y, m)[1]
-        for _, f in desired:
-            if f["category"] == "income" and f["due_day"]:
-                d = date(y, m, min(f["due_day"], last))
-                if start <= d <= end:
-                    rec = f.get("recurring_item")
-                    seen.append((d, Decimal(f["amount"]), rec.pk if rec is not None else f["label"]))
-        y, m = _month_add(y, m, 1)
-    if not seen:
-        return []
-    main = max(seen, key=lambda x: x[1])[2]
-    out = {}
-    for d, amount, source in seen:
-        if source == main:
-            out[d] = out.get(d, Decimal("0")) + amount
-    return sorted(out.items())
+def paydays(user, start, end, today=None):
+    """[(date, CAD amount)] for the main paycheque, start..end: from the shared
+    schedule, so it's the same payday Cash flow uses (tips and side income aren't)."""
+    from .schedule import paydays as main_paydays
+    return main_paydays(user, start, end, today)
 
 
 def _send_on(pays, latest):
@@ -211,7 +191,7 @@ def india_transfers(user, today, rate=None, months=2):
         y, m = _month_add(y, m, 1)
     for n in range(months):
         yy, mm = _month_add(y, m, n)
-        pays = paydays(user, date(*_month_add(yy, mm, -1), 1), date(yy, mm, monthrange(yy, mm)[1]))
+        pays = paydays(user, date(*_month_add(yy, mm, -1), 1), date(yy, mm, monthrange(yy, mm)[1]), today)
         # Nothing can be sent in the past; today counts as "now, from your balance".
         pays = [p for p in pays if p[0] >= today]
         if not pays or pays[0][0] != today:

@@ -24,24 +24,15 @@ UPLOAD_AFTER_DAYS = 35       # an account's newest statement is older than this
 
 
 def _due_soon(user, today, days):
-    end = today + timedelta(days=days)
-    done = {_generated_key(i) for i in ChecklistItem.objects.filter(
-        monthly_plan__user=user, monthly_plan__year=today.year, monthly_plan__month=today.month,
-        is_completed=True).select_related("recurring_item")}
-    out, y, m = [], today.year, today.month
-    while date(y, m, 1) <= end:
-        desired, _ = _desired_items(user, y, m)
-        last = monthrange(y, m)[1]
-        for key, f in desired:
-            if key[0] == "debt_extra" or f["category"] == "income" or not f["due_day"]:
-                continue
-            if (y, m) == (today.year, today.month) and key in done:
-                continue
-            when = date(y, m, min(f["due_day"], last))
-            if today <= when <= end:
-                out.append({"type": "due", "label": f["label"], "amount": f["amount"], "date": when.isoformat(),
-                            "days": (when - today).days, "auto": bool(f.get("is_auto_debit"))})
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    """Payments due in the next `days` days that aren't ticked yet, the same as Cash flow
+    plans them (card plan payments included); pay and payments with no due day aren't reminded."""
+    from .schedule import payments
+    out = []
+    for e in payments(user, today + timedelta(days=days), today):
+        if e["category"] == "income" or e["no_due_day"] or e["ticked"]:
+            continue
+        out.append({"type": "due", "label": e["label"], "amount": -e["amount"], "date": e["date"].isoformat(),
+                    "days": (e["date"] - today).days, "auto": e["auto"]})
     return sorted(out, key=lambda r: (r["date"], r["label"]))
 
 

@@ -73,9 +73,8 @@ def summary(user, today=None):
     cards = [c for c in status["cards"] if c["usage_percent"] is not None]
     path = []
     if usage is not None:
-        limited = [d for d in Debt.objects.filter(user=user, debt_type="credit_card", is_active=True) if d.credit_limit]
-        plan = list(UsageTarget.objects.filter(user=user, month__gte=date(today.year, today.month, 1)))
-        path = [(r["month"], r["usage_after"]) for r in month_by_month(limited, plan, today)]
+        # The same month-by-month path as the card plan (the Planner's own payments).
+        path = [(r["month"], r["usage_after"]) for r in status.get("months", [])]
     out = {"usage_percent": usage, "cards_over_90": [c["name"] for c in cards if c["usage_percent"] >= 90],
            "bureaus": [], "has_plan": bool(path)}
     for key, label in BUREAUS:

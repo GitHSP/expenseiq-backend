@@ -34,24 +34,11 @@ def pay_by(category, year, month, day):
 
 
 def next_payday(user, today):
-    """The next date pay comes in after today, from the income items in
-    Payments → Set up (weekly/biweekly from their anchor date, or a day of the month)."""
-    from .models import RecurringItem
-    from .services import paydays
-    best = None
-    for rec in RecurringItem.objects.filter(user=user, is_active=True, category="income"):
-        for k in range(0, 3):
-            y, m = divmod(today.month - 1 + k, 12)
-            y, m = today.year + y, m + 1
-            if rec.frequency in ("weekly", "biweekly"):
-                days = paydays(rec, y, m)
-            else:
-                days = [due_date(y, m, rec.due_day)] if rec.due_day else []
-            later = [d for d in days if d and d > today]
-            if later:
-                best = min(best or later[0], later[0])
-                break
-    return best
+    """The next main paycheque after today, from the shared schedule (the same
+    payday Cash flow and Transfers to India use; tips and side income aren't paydays)."""
+    from .schedule import paydays
+    after = paydays(user, today + timedelta(days=1), today + timedelta(days=95), today)
+    return after[0][0] if after else None
 
 
 def before_payday(user, today):

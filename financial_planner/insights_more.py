@@ -67,37 +67,18 @@ def _start_balance(user):
 
 
 def forecast(user, today, days=30):
-    from .models import ChecklistItem
-    from .services import _desired_items, _generated_key
+    from .schedule import payments
     start, overdraft, source = _start_balance(user)
     end = today + timedelta(days=days)
-    done = {_generated_key(i) for i in ChecklistItem.objects.filter(
-        monthly_plan__user=user, monthly_plan__year=today.year, monthly_plan__month=today.month,
-        is_completed=True).select_related("recurring_item")}
     events, undated = [], set()
-    y, m = today.year, today.month
-    while date(y, m, 1) <= end:
-        desired, _ = _desired_items(user, y, m)
-        last = monthrange(y, m)[1]
-        for key, f in desired:
-            if key[0] == "debt_extra":
-                continue                                   # the extra payment is up to the user
-            if (y, m) == (today.year, today.month) and key in done:
-                continue                                   # already paid (ticked)
-            rec = f.get("recurring_item")
-            if rec is not None and getattr(rec, "paid_by_card", False):
-                continue                                   # on a card: not from the bank today
-            income = f["category"] == "income"
-            if f.get("due_day"):
-                when = date(y, m, min(f["due_day"], last))
-            else:
-                # No date set: be careful - money out at the start of the month, in at the end.
-                when = date(y, m, last) if income else max(date(y, m, 1), today if (y, m) == (today.year, today.month) else date(y, m, 1))
-                undated.add(f["label"])
-            if today <= when <= end:
-                sign = 1 if income else -1
-                events.append({"date": when, "label": f["label"], "amount": Decimal(f["amount"] or 0) * sign})
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    # From the shared schedule, the same payments as Cash flow (card plan payments
+    # included): not what's ticked (paid), not bills on a card; no due day = the cautious guess.
+    for e in payments(user, end, today, undated="careful"):
+        if e["ticked"] or e["by_card"]:
+            continue
+        if e["no_due_day"]:
+            undated.add(e["label"])
+        events.append({"date": e["date"], "label": e["label"], "amount": Decimal(e["amount"] or 0)})
     events.sort(key=lambda e: (e["date"], -e["amount"]))      # pay before bills on the same day
 
     bal = start if start is not None else D0

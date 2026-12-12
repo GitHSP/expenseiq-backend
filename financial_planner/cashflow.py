@@ -10,27 +10,12 @@ from decimal import Decimal
 
 from django.utils import timezone
 
-from .models import ChecklistItem
-from .services import _desired_items, _generated_key, projected_balances, recurring_end
-
-AVALANCHE_SUFFIX = "EXTRA avalanche payment (all surplus)"   # services._desired_items' leftover row
-
-
-def _leftover(key, f):
-    """The avalanche 'all surplus' payment: whatever's left over, not a set bill.
-    Usage-plan payments (also 'debt_extra') are planned, so they count."""
-    return key[0] == "debt_extra" and f["label"].endswith(AVALANCHE_SUFFIX)
+from .schedule import main_pay_source, months as _months, payments
+from .services import _desired_items
 
 
 BUFFER_DAYS = 45          # statements older than this make the starting balance a guess
 SAFE_AHEAD_DAYS = 183     # safe to spend always looks this far ahead, whatever range is shown
-
-
-def _months(start, end):
-    y, m = start.year, start.month
-    while date(y, m, 1) <= end:
-        yield y, m
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
 
 
 def _start_balance(user):
@@ -43,20 +28,6 @@ def _start_balance(user):
             total += st.new_balance
             as_of = max(as_of, st.period_end) if as_of else st.period_end
     return (total, as_of) if found else (None, None)
-
-
-def _roll_forward(user, balances, desired):
-    """Card and loan balances a month on: less that month's planned payments, plus a
-    month of interest (as the Planner plans the month after next)."""
-    from .models import Debt
-    out = {}
-    for d in Debt.objects.filter(user=user, is_active=True, id__in=list(balances)):
-        paid = sum((f["amount"] for key, f in desired
-                    if not _leftover(key, f) and f.get("linked_debt") is not None and f["linked_debt"].id == d.id),
-                   Decimal("0.00"))
-        b = max(balances[d.id] - paid, Decimal("0.00"))
-        out[d.id] = (b + (b * d.monthly_interest_rate).quantize(Decimal("0.01"))) if d.annual_interest_rate > 0 else b
-    return out
 
 
 def _pay_since(user, after, today):
@@ -100,8 +71,7 @@ def pay_periods(events, opening, window_start, window_end):
     Only the main paycheque (the income with the biggest single amount) starts a period;
     tips and other income count as money in within it."""
     periods, cur = [], None
-    incomes = [e for e in events if e["amount"] > 0]
-    main = max(incomes, key=lambda e: e["amount"])["source"] if incomes else None
+    main = main_pay_source(events)
     is_pay = lambda e: e["amount"] > 0 and e["source"] == main
 
     def open_period(when, pay, label, before):
@@ -187,56 +157,12 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
     else:
         opening_today, source = statement_balance or Decimal("0.00"), "statement"
 
-    done = set()
-    for item in ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=today.year, monthly_plan__month=today.month,
-                                             is_completed=True).select_related("recurring_item"):
-        done.add(_generated_key(item))
-
-    events = []
-    # Later months plan cards from their balances after this month's payments, the
-    # same as the Planner's next-month view, so a payment isn't counted twice.
-    balances, prev = None, None
     # Bills well past the range still count for safe to spend, so it doesn't
-    # change with the dates picked.
+    # change with the dates picked. Bills on a card don't leave the bank; what's
+    # ticked this month has already left it.
     horizon = max(end, today + timedelta(days=SAFE_AHEAD_DAYS))
-    for y, m in _months(today, horizon):
-        if (y, m) != (today.year, today.month):
-            balances = projected_balances(user, today) if balances is None else _roll_forward(user, balances, prev)
-        desired, _ = _desired_items(user, y, m, balances)
-        prev = desired
-        last = monthrange(y, m)[1]
-        for key, f in desired:
-            if _leftover(key, f):
-                continue                                 # what's left over, not a set bill
-            rec = f.get("recurring_item")
-            if rec is not None and rec.paid_by_card:
-                continue
-            if (y, m) == (today.year, today.month) and key in done:
-                continue
-            day = min(f["due_day"] or 1, last)
-            when = date(y, m, day)
-            if when < today or when > horizon:
-                continue
-            income = f["category"] == "income"
-            # A loan or EMI's last payment: it clears what's left (from this month's
-            # balance, or the projected one for later months). Cards aren't "ending".
-            debt = f.get("linked_debt")
-            final = bool(debt is not None and not income and debt.debt_type != "credit_card"
-                         and f["amount"] > 0 and f["amount"] >= debt.current_balance)
-            if rec is not None and not income and not final:
-                # A payment that stops (its own end date, or its RD/chit/insurance's last one).
-                ends = recurring_end(rec)
-                final = bool(ends and (y, m) == (ends.year, ends.month))
-            events.append({
-                "final": final,
-                "date": when, "label": f["label"], "category": f["category"],
-                "amount": f["amount"] if income else -f["amount"],
-                "estimate": bool(rec is not None and (rec.average_from or rec.frequency == "varies")),
-                "no_due_day": not f["due_day"],
-                "source": rec.pk if rec is not None else f["label"],
-            })
-    # On the same day, pay arrives before bills go out.
-    events.sort(key=lambda e: (e["date"], e["amount"] < 0, e["label"]))
+    events = [{k: e[k] for k in ("final", "date", "label", "category", "amount", "estimate", "no_due_day", "source")}
+              for e in payments(user, horizon, today) if not e["by_card"] and not e["ticked"]]
 
     # Run from today; the chosen stretch starts at window_start.
     running = opening_today

@@ -178,8 +178,40 @@ def card_status(user, today):
         out["on_track"] = need == 0
         out["payments"] = split_payments(cards, need, today)
     if limit:
-        out["months"] = month_by_month([c for c in cards if c.credit_limit], plan, today)
+        # On the usage plan the months are the Planner's own payments; otherwise (highest
+        # rate first) the targets aren't what the Planner pays, so it shows what they'd take.
+        out["months"] = month_by_month([c for c in cards if c.credit_limit], plan, today,
+                                       user if out["strategy"] == "usage" else None)
+        out["next_month"] = next_month_cards(user, today, cards)
     return out
+
+
+def next_month_cards(user, today, cards):
+    """How the Planner gets to next month's card usage, card by card: the balance now,
+    this month's payments still to come off it (not ticked, or ticked but not in the
+    balance yet), a month's interest, the start of next month, and next month's
+    planned payments. The same numbers as the Planner's next-month preview."""
+    from .services import preview_next_month, projected_balances, still_to_come_off
+    pending = still_to_come_off(user, today)
+    start = projected_balances(user, today)
+    nxt = preview_next_month(user, today)
+    rows = []
+    for c in cards:
+        if not c.credit_limit:
+            continue
+        left = pending.get(c.id, [])
+        owed = c.current_balance - sum((a for _, a, _ in left), Decimal("0.00"))
+        rows.append({"name": c.name, "balance_now": str(c.current_balance),
+                     "still_to_pay_this_month": [{"label": l, "amount": str(a), "ticked": t} for l, a, t in left],
+                     "interest": str((start.get(c.id, c.current_balance) - max(owed, Decimal("0.00"))).quantize(Decimal("0.01"))),
+                     "start_of_next_month": str(start.get(c.id, c.current_balance))})
+    pays = [{"label": r["label"], "amount": str(r["amount"]), "due_day": r["due_day"]}
+            for r in nxt["payments"] if r["category"] in ("debt_min", "debt_extra")]
+    return {"month": f"{nxt['year']}-{nxt['month']:02d}", "cards": rows, "payments": pays,
+            "usage": nxt["card_usage"],
+            "note": ("Next month starts from today's balances less this month's card payments still to come off "
+                     "(if one was already paid and the balance already shows it, tick it with "
+                     "balance_already_updated so it isn't taken off twice), plus a month's interest.")}
 
 
 def _add_months(d, n):
@@ -187,12 +219,13 @@ def _add_months(d, n):
     return date(d.year + y, m + 1, 1)
 
 
-def month_by_month(cards, plan, today):
-    """Each planned month, with interest: what has to come off the cards in that
-    month to be under its target. This month's interest is already in the
-    Planner balances (added when the month started); each later month adds one
-    month of interest on what's still owed. Payments go to the highest rate
-    first. An estimate: new spending isn't counted."""
+def month_by_month(cards, plan, today, user=None):
+    """Each planned month, with interest: what comes off the cards that month and
+    where usage ends. The first 12 months are the Planner's own plan (the same
+    payments as the checklist and Cash flow: minimums, $50 below the statement,
+    the usage target; this month, what's still to come off). Later months go on
+    from there paying what the target needs, highest rate first, with a month's
+    interest each. An estimate: new spending isn't counted."""
     if not plan:
         return []
     targets = {t.month: t.target for t in plan}
@@ -200,6 +233,19 @@ def month_by_month(cards, plan, today):
     bal = {c.id: c.current_balance for c in cards}
     rows, first, last = [], month_start(today), max(targets)
     m = first
+    if user is not None:
+        from .schedule import card_months
+        planned = card_months(user, cards, today, last)
+        prev_after = None
+        for when, mo in planned.items():
+            start, paid, after = (sum(mo[k].values(), Decimal("0")) for k in ("start", "paid", "after"))
+            interest = max(start - prev_after, Decimal("0")) if prev_after is not None else Decimal("0")
+            rows.append({"month": when.strftime("%Y-%m"), "target": targets.get(when), "interest_added": str(interest.quantize(Decimal("0.01"))),
+                         "pay_off": str(paid.quantize(Decimal("1"), rounding=ROUND_UP)), "owed_after": str(after.quantize(Decimal("0.01"))),
+                         "usage_after": float(round(after / limit * 100, 1)) if limit else None, "planner": True})
+            prev_after = after
+            bal = dict(mo["after"])
+            m = _add_months(when, 1)
     while m <= last:
         interest = Decimal("0")
         if m != first:
