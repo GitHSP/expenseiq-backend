@@ -633,6 +633,15 @@ class OutlookView(APIView):
                                       usage_target=usage if 1 <= usage <= 99 else None))
 
 
+class InvestRoomView(APIView):
+    """What's safely free to invest each month, and what to weigh first (general info)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .invest_room import build_invest_room
+        return Response(build_invest_room(request.user))
+
+
 class NetWorthView(APIView):
     """What you own minus what you owe. Bank balances (CAD) come from each
     chequing/savings account's newest statement; investments are in their

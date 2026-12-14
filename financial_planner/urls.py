@@ -49,6 +49,7 @@ urlpatterns = [
     path('cash-flow/',                      views.CashFlowView.as_view(),             name='fp-cash-flow'),
     path('outlook/',                        views.OutlookView.as_view(),              name='fp-outlook'),
     path('net-worth/',                      views.NetWorthView.as_view(),             name='fp-net-worth'),
+    path('invest-room/',                    views.InvestRoomView.as_view(),           name='fp-invest-room'),
 
     # ── Checklist ──
     path('plans/<int:plan_id>/checklist/', views.ChecklistItemListCreateView.as_view(),  name='fp-checklist-list'),
