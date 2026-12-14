@@ -248,6 +248,17 @@ class UsageRuleTests(TestCase):
             self.assertEqual(set(m["cards"]), {"Visa", "Store"})
             self.assertEqual(sum(Decimal(v) for v in m["cards"].values()), Decimal(m["owed_after"]))
 
+    def test_plan_tab_card_usage_months_follow_the_card_plan(self):
+        from .outlook import add_months
+        self.assertIsNone(self.api.get("/api/fp/outlook/").data["planner_utilization"])      # avalanche: the estimate
+        months = self.api.put("/api/fp/usage-plan/", {"rule": {"start": 90, "step": 3, "floor": 30}},
+                              format="json").data["months"]
+        pu = self.api.get("/api/fp/outlook/").data["planner_utilization"]
+        first_under = next(i for i, m in enumerate(months) if m["usage_after"] < 50)
+        self.assertEqual(pu["overall"]["50"]["months"], first_under)
+        self.assertEqual(pu["overall"]["50"]["date"], add_months(timezone.localdate(), first_under).isoformat())
+        self.assertIn(str(Debt.objects.get(user=self.user, name="Visa").id), pu["cards"])
+
     def test_saving_a_rule_alone_switches_to_the_usage_plan(self):
         # The Debt plan screen sends only the rule: the cards are then paid by it, not avalanche.
         self.assertEqual(self.api.get("/api/fp/usage-plan/").data["strategy"], "avalanche")

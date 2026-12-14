@@ -50,30 +50,30 @@ def _months_back(today, n):
 
 # ── 1. Cash flow forecast ──
 
-def _start_balance(user):
-    """(balance, overdraft, where it came from) for the main bank account."""
-    from expenses.account_views import _main_bank, _since_update
-    from expenses.models import Account, Statement
-    main = _main_bank(user)
-    if main:
-        since = _since_update(main)
-        bal = main.current_balance + Decimal(since["received"]) - Decimal(since["paid"])
-        return bal, main.overdraft_limit or D0, f"{main.name}, the balance you typed in"
+def _start_balance(user, today):
+    """(balance, overdraft, where it came from): the same opening balance as Cash flow and Upcoming."""
+    from expenses.account_views import _main_bank
+    from expenses.models import Account
+    from .cashflow import opening_balance
+    bal, source, typed, _st_bal, st_date = opening_balance(user, today)
+    if source == "typed":
+        main = _main_bank(user)
+        return bal, main.overdraft_limit or D0, f"{typed['account']}, the balance you typed in"
+    if st_date is None:
+        return None, D0, None
     acc = Account.objects.filter(user=user, kind="chequing", closed=False).first()
-    st = Statement.objects.filter(account=acc, new_balance__isnull=False).order_by("-period_end").first() if acc else None
-    if st:
-        return st.new_balance, acc.overdraft_limit or D0, f"{acc.name}, statement of {st.period_end:%b %d}"
-    return None, D0, None
+    return bal, (acc.overdraft_limit if acc else D0) or D0, f"your bank statements of {st_date:%b %d}"
 
 
 def forecast(user, today, days=30):
     from .schedule import payments
-    start, overdraft, source = _start_balance(user)
+    from .cashflow import UNDATED
+    start, overdraft, source = _start_balance(user, today)
     end = today + timedelta(days=days)
     events, undated = [], set()
     # From the shared schedule, the same payments as Cash flow (card plan payments
     # included): not what's ticked (paid), not bills on a card; no due day = the cautious guess.
-    for e in payments(user, end, today, undated="careful"):
+    for e in payments(user, end, today, undated=UNDATED):
         if e["ticked"] or e["by_card"]:
             continue
         if e["no_due_day"]:

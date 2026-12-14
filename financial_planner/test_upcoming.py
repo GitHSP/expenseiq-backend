@@ -93,3 +93,43 @@ class UpcomingTests(TestCase):
         self.assertIsNone(phone["balance_after"])
         # The typed balance less the ticked phone bill, as Cash flow and Available show it.
         self.assertEqual(data["bank_now"], "440.00")
+
+
+@mock.patch("django.utils.timezone.localdate", return_value=TODAY)
+class ForecastsAgreeTests(TestCase):
+    """Cash flow, Upcoming and Analytics → Insights start from the same balance and count the same payments."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="fa@example.test", username="fa", password="x-Test-12345")
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=2000, category="income", due_day=19)
+        RecurringItem.objects.create(user=self.user, label="Phone", amount=60, category="fixed_expense", due_day=15)
+        RecurringItem.objects.create(user=self.user, label="Haircut", amount=30, category="fixed_expense")   # no due day
+        Account.objects.create(user=self.user, name="Chequing", kind="chequing", current_balance=D("500"),
+                               balance_updated_at=timezone.make_aware(datetime(2026, 12, 10, 8, 0)))
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+        p = mock.patch("financial_planner.day_views.local_now", return_value=datetime(2026, 12, 14, 9, 0))
+        p.start()
+        self.addCleanup(p.stop)
+        with mock.patch("django.utils.timezone.localdate", return_value=TODAY):
+            get_or_create_month_plan(self.user, 2026, 12)
+
+    def test_same_start_and_same_balances(self, _):
+        from .insights_more import forecast
+        up = self.api.get("/api/fp/upcoming/").data
+        cf = self.api.get("/api/fp/cash-flow/", {"to": up["end"]}).data
+        fc = forecast(self.user, TODAY, days=(date.fromisoformat(up["end"]) - TODAY).days)
+        self.assertEqual(D(cf["start_balance"]), D(up["bank_now"]))
+        self.assertEqual(D(fc["start"]), D(up["bank_now"]))
+        # The unpaid bill with no due day leaves today in all three (it used to drop out of Cash flow).
+        haircut = next(r for r in up["rows"] if r["label"].startswith("Haircut"))
+        self.assertEqual(haircut["date"], TODAY.isoformat())
+        self.assertIn("Haircut", [e["label"][:7] for e in cf["events"]])
+        # Day by day, the forecast's balance after each day matches Upcoming's last balance that day.
+        last = {}
+        for r in up["rows"]:
+            if r["balance_after"] is not None:
+                last[r["date"]] = r["balance_after"]
+        points = {p["date"]: p["balance"] for p in fc["points"]}
+        for day, bal in last.items():
+            self.assertEqual(D(points[day]), D(bal), day)

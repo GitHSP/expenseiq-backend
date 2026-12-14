@@ -13,7 +13,7 @@ from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 
-from .cashflow import build_cashflow
+from .cashflow import UNDATED, build_cashflow
 from .paydates import next_payday
 from .schedule import main_pay_source, payments
 from .services import _generated_key
@@ -34,7 +34,7 @@ def build_upcoming(user, today):
     from .models import ChecklistItem
     end = max(date(today.year, today.month, monthrange(today.year, today.month)[1]), today + timedelta(days=MIN_DAYS))
     cf = build_cashflow(user, today=today, end=end)
-    rows = payments(user, end, today)
+    rows = payments(user, end, today, undated=UNDATED)
     main = main_pay_source(rows)
     payday = next_payday(user, today)
 

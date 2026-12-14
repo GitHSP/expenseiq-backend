@@ -427,4 +427,36 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
                   for d in debts],
         "maturities": _maturities(user, today),
         "actions": _actions(user, debts, avg, pace_budget, pace, more, today),
+        # On the card usage plan: when the cards get under each target by the Planner's own
+        # card plan (the same months as the Debt plan screen and Aurora), not the estimate above.
+        "planner_utilization": _planner_utilization(user, all_debts, today, targets),
     }
+
+
+def _planner_utilization(user, debts, today, targets):
+    """Like _utilization, but month by month from the card usage plan (usage_plan.card_status
+    months: each card's balance after that month's payments). None unless the Planner pays
+    the cards by the usage plan."""
+    from .usage_plan import card_status, get_strategy
+    if get_strategy(user) != "usage":
+        return None
+    cards = [d for d in debts if d["is_card"] and d["limit"]]
+    months = card_status(user, today).get("months") or []
+    if not cards or not months:
+        return None
+
+    def reach(group, target):
+        limit = sum(d["limit"] for d in group)
+        now = sum(d["balance"] for d in group)
+        amount = {"amount": ceil(max(now - limit * target / 100, 0))}
+        if now / limit * 100 < target:
+            return {**_when(0, today), **amount}
+        for i, row in enumerate(months):
+            owed = sum(float(row.get("cards", {}).get(d["name"], d["balance"])) for d in group)
+            if owed / limit * 100 < target:
+                return {**_when(i, today), **amount}
+        return {**_when(None, today), **amount}
+
+    return {"overall": {str(t): reach(cards, t) for t in targets},
+            "cards": {str(d["id"]): {str(t): reach([d], t) for t in targets} for d in cards},
+            "through": months[-1]["month"]}

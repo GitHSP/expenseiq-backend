@@ -64,6 +64,23 @@ def _typed_balance(user, today):
             "pay_since": pay}
 
 
+def opening_balance(user, today, balance=None):
+    """Today's bank balance, the one every forecast starts from (Cash flow, Upcoming,
+    Analytics → Insights): what the user enters, else the one typed in from the bank
+    app (less ticked since, plus pay landed since), else the latest statements'.
+    Returns (balance, source, typed, statement_balance, statement_date)."""
+    statement_balance, as_of = _start_balance(user)
+    typed = _typed_balance(user, today) if balance is None else None
+    if balance is not None:
+        return balance, "entered", None, statement_balance, as_of
+    if typed:
+        return typed["balance"], "typed", typed, statement_balance, as_of
+    return statement_balance or Decimal("0.00"), "statement", None, statement_balance, as_of
+
+
+UNDATED = "careful"       # an unpaid payment with no due day leaves today; pay with none lands on the month's last day
+
+
 def pay_periods(events, opening, window_start, window_end):
     """Paycheque by paycheque: the balance just before and after each pay lands, the
     lowest and highest points until the next pay, and what's left just before it.
@@ -146,23 +163,14 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
     today = today or timezone.localdate()
     end = end if end and end > today else today + timedelta(days=days)
     window_start = min(max(start or today, today), end)
-    statement_balance, as_of = _start_balance(user)
-    # Today's balance: what the user enters here, else the one typed in from the
-    # bank app, else the latest statement's.
-    typed = _typed_balance(user, today) if balance is None else None
-    if balance is not None:
-        opening_today, source = balance, "entered"
-    elif typed:
-        opening_today, source = typed["balance"], "typed"
-    else:
-        opening_today, source = statement_balance or Decimal("0.00"), "statement"
+    opening_today, source, typed, statement_balance, as_of = opening_balance(user, today, balance)
 
     # Bills well past the range still count for safe to spend, so it doesn't
     # change with the dates picked. Bills on a card don't leave the bank; what's
     # ticked this month has already left it.
     horizon = max(end, today + timedelta(days=SAFE_AHEAD_DAYS))
     events = [{k: e[k] for k in ("final", "date", "label", "category", "amount", "estimate", "no_due_day", "source")}
-              for e in payments(user, horizon, today) if not e["by_card"] and not e["ticked"]]
+              for e in payments(user, horizon, today, undated=UNDATED) if not e["by_card"] and not e["ticked"]]
 
     # Run from today; the chosen stretch starts at window_start.
     running = opening_today
