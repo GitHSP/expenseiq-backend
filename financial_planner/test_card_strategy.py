@@ -262,6 +262,9 @@ class UsageRuleTests(TestCase):
         for m in (months[0], months[6], months[-1]):
             self.assertEqual(set(m["cards"]), {"Visa", "Store"})
             self.assertEqual(sum(Decimal(v) for v in m["cards"].values()), Decimal(m["owed_after"]))
+            # Each card's payment that month adds up to the month's total (rounded up to the dollar).
+            self.assertEqual(set(m["pays"]), {"Visa", "Store"})
+            self.assertLess(abs(sum(Decimal(v) for v in m["pays"].values()) - Decimal(m["pay_off"])), 1)
 
     def test_plan_tab_card_usage_months_follow_the_card_plan(self):
         from .outlook import add_months
