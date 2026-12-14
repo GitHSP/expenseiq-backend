@@ -237,6 +237,16 @@ class UsageRuleTests(TestCase):
         self.api = APIClient()
         self.api.force_authenticate(self.user)
 
+    def test_saving_a_rule_alone_switches_to_the_usage_plan(self):
+        # The Debt plan screen sends only the rule: the cards are then paid by it, not avalanche.
+        self.assertEqual(self.api.get("/api/fp/usage-plan/").data["strategy"], "avalanche")
+        res = self.api.put("/api/fp/usage-plan/", {"rule": {"start": 90, "step": 3, "floor": 30}}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data["strategy"], "usage")
+        # Avalanche can still be picked afterwards; the rule stays as a goal.
+        res = self.api.put("/api/fp/usage-plan/", {"strategy": "avalanche"}, format="json")
+        self.assertEqual((res.data["strategy"], res.data["rule"]["start"]), ("avalanche", 90))
+
     def test_rule_runs_on_and_replaces_the_old_list(self):
         from .usage_plan import _add_months, target_for
         first = month_start(timezone.localdate())

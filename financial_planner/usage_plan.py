@@ -82,7 +82,7 @@ def plan_targets(user, today):
 
 def set_rule(user, start, step, floor=30, today=None):
     """Save the usage plan as a rule from this month: start%, step% lower a month,
-    never below floor%. Replaces the months saved from this month on (the old list),
+    never below floor%, and pay the cards by it (the usage plan). Replaces the months saved from this month on (the old list),
     so nothing stale is left behind. Returns the rule."""
     from django.utils import timezone
     try:
@@ -92,8 +92,9 @@ def set_rule(user, start, step, floor=30, today=None):
     if not 1 <= start <= 100 or not 1 <= step <= 50 or not 0 <= floor <= start:
         raise ValueError("Start between 1 and 100%, lower by 1 to 50% a month, and stop between 0% and the start.")
     first = month_start(today or timezone.localdate())
+    # Saving a rule means paying by it: the Planner switches to the usage plan.
     CardStrategy.objects.update_or_create(user=user, defaults={
-        "rule_start": start, "rule_step": step, "rule_floor": floor, "rule_from": first})
+        "mode": "usage", "rule_start": start, "rule_step": step, "rule_floor": floor, "rule_from": first})
     UsageTarget.objects.filter(user=user, month__gte=first).delete()
     return {"start": start, "step": step, "floor": floor, "from": first.strftime("%Y-%m")}
 
