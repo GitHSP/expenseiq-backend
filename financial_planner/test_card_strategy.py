@@ -237,6 +237,17 @@ class UsageRuleTests(TestCase):
         self.api = APIClient()
         self.api.force_authenticate(self.user)
 
+    def test_each_month_has_every_cards_balance(self):
+        from decimal import Decimal
+        Debt.objects.create(user=self.user, name="Store", debt_type="credit_card", current_balance=400,
+                            credit_limit=500, annual_interest_rate="25", minimum_payment=20, due_day=10)
+        res = self.api.put("/api/fp/usage-plan/", {"rule": {"start": 90, "step": 3, "floor": 30}}, format="json")
+        months = res.data["months"]
+        self.assertTrue(len(months) > 12)                     # the Planner's months and the ones after
+        for m in (months[0], months[6], months[-1]):
+            self.assertEqual(set(m["cards"]), {"Visa", "Store"})
+            self.assertEqual(sum(Decimal(v) for v in m["cards"].values()), Decimal(m["owed_after"]))
+
     def test_saving_a_rule_alone_switches_to_the_usage_plan(self):
         # The Debt plan screen sends only the rule: the cards are then paid by it, not avalanche.
         self.assertEqual(self.api.get("/api/fp/usage-plan/").data["strategy"], "avalanche")

@@ -319,7 +319,8 @@ def month_by_month(cards, plan, today, user=None):
             interest = max(start - prev_after, Decimal("0")) if prev_after is not None else Decimal("0")
             rows.append({"month": when.strftime("%Y-%m"), "target": targets.get(when), "interest_added": str(interest.quantize(Decimal("0.01"))),
                          "pay_off": str(paid.quantize(Decimal("1"), rounding=ROUND_UP)), "owed_after": str(after.quantize(Decimal("0.01"))),
-                         "usage_after": float(round(after / limit * 100, 1)) if limit else None, "planner": True})
+                         "usage_after": float(round(after / limit * 100, 1)) if limit else None, "planner": True,
+                         "cards": _per_card(cards, mo["after"])})
             prev_after = after
             bal = dict(mo["after"])
             m = _add_months(when, 1)
@@ -343,9 +344,15 @@ def month_by_month(cards, plan, today, user=None):
         after = sum(bal.values(), Decimal("0"))
         rows.append({"month": m.strftime("%Y-%m"), "target": target, "interest_added": str(interest),
                      "pay_off": str(pay), "owed_after": str(after.quantize(Decimal("0.01"))),
-                     "usage_after": float(round(after / limit * 100, 1)) if limit else None})
+                     "usage_after": float(round(after / limit * 100, 1)) if limit else None,
+                     "cards": _per_card(cards, bal)})
         m = _add_months(m, 1)
     return rows
+
+
+def _per_card(cards, balances):
+    """{card name: balance after that month's payments} for the month-by-month rows."""
+    return {c.name: str(Decimal(balances.get(c.id, Decimal("0"))).quantize(Decimal("0.01"))) for c in cards}
 
 
 BELOW_STATEMENT = Decimal("50")
