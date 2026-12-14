@@ -1,0 +1,48 @@
+# Deploy: every push to main updates the live site on PythonAnywhere.
+# It asks the server to run deploy.sh (pull, install, migrate, reload), waits for it,
+# and fails if it didn't work or the live code isn't this commit. The log shows the
+# database changes applied (lines like "Applying financial_planner.0037_... OK").
+# Needs the repository secret DEPLOY_KEY, the same value as DEPLOY_KEY in the
+# server's .env. Run it by hand from the Actions tab to redeploy.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Deploy to PythonAnywhere
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          URL: https://sarathpeethu.pythonanywhere.com/api/fp/deploy/
+          WANT: ${{ github.sha }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then echo "The DEPLOY_KEY secret isn't set."; exit 1; fi
+          start() { curl -sS -o /tmp/start.json -w "%{http_code}" --retry 3 --retry-delay 10 -X POST "$URL" -H "X-Deploy-Key: $DEPLOY_KEY"; }
+          code=$(start)
+          # Another deploy still running: wait for it, then start this one.
+          for i in $(seq 1 40); do [ "$code" != "409" ] && break; sleep 15; code=$(start); done
+          if [ "$code" = "404" ]; then echo "The server didn't accept the key: check DEPLOY_KEY in the server's .env and the GitHub secret."; exit 1; fi
+          if [ "$code" != "202" ]; then echo "Couldn't start the deploy (HTTP $code)."; cat /tmp/start.json; exit 1; fi
+          echo "Deploy started."
+          for i in $(seq 1 60); do
+            sleep 15
+            curl -sS -f -o /tmp/state.json "$URL" -H "X-Deploy-Key: $DEPLOY_KEY" || continue
+            if [ "$(jq -r .running /tmp/state.json)" = "false" ]; then break; fi
+          done
+          jq -r '.lines[]' /tmp/state.json
+          exit_code=$(jq -r .exit /tmp/state.json)
+          live=$(jq -r .commit /tmp/state.json)
+          echo "Live commit: $live"
+          if [ "$exit_code" != "0" ]; then echo "deploy.sh failed (exit $exit_code)."; exit 1; fi
+          if [ "$live" != "$WANT" ]; then echo "The live commit isn't $WANT (a newer push may have deployed instead)."; fi
+          echo "Deployed $WANT."

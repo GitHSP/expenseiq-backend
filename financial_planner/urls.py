@@ -55,7 +55,7 @@ urlpatterns = [
     path('checklist/<int:pk>/toggle/',     views.ChecklistItemToggleView.as_view(),      name='fp-checklist-toggle'),
 ]
 
-from . import access_views, citizen_views, day_views, doc_views, fx, india, well, widget
+from . import access_views, citizen_views, day_views, deploy_views, doc_views, fx, india, well, widget
 
 urlpatterns += [
     path("day/", day_views.DayView.as_view(), name="day"),
@@ -84,6 +84,7 @@ urlpatterns += [
     path("admin/users/<int:pk>/", access_views.AdminUserView.as_view(), name="fp-admin-user"),
     path("documents/<int:pk>/", doc_views.DocumentDetailView.as_view(), name="fp-document"),
     path("day/cron/", day_views.CronView.as_view(), name="day-cron"),
+    path("deploy/", deploy_views.DeployView.as_view(), name="deploy"),
     path("citizen/", citizen_views.CitizenView.as_view(), name="citizen"),
     path("citizen/<str:kind>/", citizen_views.CitizenListView.as_view(), name="citizen-list"),
     path("citizen/<str:kind>/<int:pk>/", citizen_views.CitizenDetailView.as_view(), name="citizen-row"),
