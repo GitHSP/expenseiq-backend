@@ -792,6 +792,17 @@ class ReadPolicyDocumentsView(APIView):
         return res
 
 
+class UpcomingView(APIView):
+    """GET: every payment and paycheque from today to the end of the month, in date
+    order, with the bank balance after each one (the Upcoming screen)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .day_views import local_now
+        from .upcoming import build_upcoming
+        return Response(build_upcoming(request.user, local_now(request.user).date()))
+
+
 class NotOnStatementView(APIView):
     """GET: this month's Planner payments ticked after the newest chequing statement
     (the Dashboard takes them off "Left this month" until the statement arrives)."""
