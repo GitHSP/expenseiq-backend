@@ -254,12 +254,50 @@ def card_status(user, today):
         out["to_pay_off_this_month"] = str(need)
         out["on_track"] = need == 0
         out["payments"] = split_payments(cards, need, today)
+        # The Planner's own card payments this month (what's ticked and what's left), so this
+        # screen matches the checklist instead of working the month out again from balances
+        # the ticked payments have already lowered.
+        planner = planner_card_payments(user, today, cards)
+        if planner:
+            from .services import still_to_come_off
+            pending = still_to_come_off(user, today)
+            after = sum((max(c.current_balance - sum((a for _, a, _ in pending.get(c.id, [])), Decimal("0")), Decimal("0"))
+                         for c in cards if c.credit_limit), Decimal("0"))
+            out["planner_payments"] = planner
+            out["usage_after_planner"] = float(round(after / limit * 100, 1))
+            out["on_track_with_planner"] = after <= allowed
     if limit:
         # On the usage plan the months are the Planner's own payments; otherwise (highest
         # rate first) the targets aren't what the Planner pays, so it shows what they'd take.
         out["months"] = month_by_month([c for c in cards if c.credit_limit], plan, today,
                                        user if out["strategy"] == "usage" else None)
         out["next_month"] = next_month_cards(user, today, cards)
+    return out
+
+
+def planner_card_payments(user, today, cards):
+    """This month's Planner checklist payments on each card: what's planned, paid and
+    left. [{debt_id, name, due_day, planned, paid, left, items: [{label, amount, paid}]}],
+    biggest first; [] when this month's Planner has no card payments."""
+    from .models import ChecklistItem
+    by_id = {c.id: c for c in cards}
+    rows = {}
+    for it in (ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=today.year,
+                                            monthly_plan__month=today.month, category__in=("debt_min", "debt_extra"),
+                                            linked_debt_id__in=list(by_id)).order_by("id")):
+        amount = (it.paid_amount if it.is_completed and it.paid_amount else it.amount) or Decimal("0")
+        if amount <= 0:
+            continue
+        c = by_id[it.linked_debt_id]
+        r = rows.setdefault(c.id, {"debt_id": c.id, "name": c.name, "due_day": c.due_day, "planned": Decimal("0.00"),
+                                   "paid": Decimal("0.00"), "items": []})
+        r["planned"] += amount
+        if it.is_completed:
+            r["paid"] += amount
+        r["items"].append({"label": it.label, "amount": str(amount), "paid": it.is_completed})
+    out = []
+    for r in sorted(rows.values(), key=lambda r: -r["planned"]):
+        out.append({**r, "planned": str(r["planned"]), "paid": str(r["paid"]), "left": str(r["planned"] - r["paid"])})
     return out
 
 

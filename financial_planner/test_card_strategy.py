@@ -58,6 +58,21 @@ class CardStrategyTests(TestCase):
         self.client.put("/api/fp/usage-plan/", {"strategy": "usage"}, format="json")
         self.assertIn(("Store Card", "debt_extra"), self.items())
 
+    def test_card_plan_shows_the_planners_payments_ticked_or_not(self):
+        UsageTarget.objects.create(user=self.user, month=self.month, target=90)
+        self.client.put("/api/fp/usage-plan/", {"strategy": "usage"}, format="json")
+        plan, _ = get_or_create_current_plan(self.user)
+        visa = plan.checklist_items.get(linked_debt=self.lo, category="debt_min")
+        self.client.post(f"/api/fp/checklist/{visa.id}/toggle/", format="json")       # paid: the balance comes down
+        s = self.client.get("/api/fp/usage-plan/").data
+        rows = {r["name"]: r for r in s["planner_payments"]}
+        self.assertEqual((rows["Visa"]["paid"], rows["Visa"]["left"]), ("30.00", "0.00"))
+        self.assertEqual((rows["Store Card"]["paid"], rows["Store Card"]["left"]), ("0.00", "25.00"))
+        self.assertTrue(rows["Visa"]["items"][0]["paid"])
+        # 1850 owed less the 55 planned = 1795 of 2000: under 90% with the Planner's payments.
+        self.assertTrue(s["on_track_with_planner"])
+        self.assertEqual(s["usage_after_planner"], 89.8)
+
     def test_step_down(self):
         res = self.client.put("/api/fp/usage-plan/", {"step_down": {"start": 40, "step": 5, "months": 4}}, format="json")
         self.assertEqual([p["target"] for p in res.data["plan"]], [40, 35, 30, 30])        # never below 30%
