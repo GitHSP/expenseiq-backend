@@ -792,6 +792,17 @@ class ReadPolicyDocumentsView(APIView):
         return res
 
 
+class NotOnStatementView(APIView):
+    """GET: this month's Planner payments ticked after the newest chequing statement
+    (the Dashboard takes them off "Left this month" until the statement arrives)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .day_views import local_now
+        from .not_on_statement import ticked_not_on_statement
+        return Response(ticked_not_on_statement(request.user, local_now(request.user).date()))
+
+
 class ExtraPaidView(APIView):
     """GET: this month card by card (planned, paid, extra, on the statements) and this year's extra.
     POST {debt_id, amount, paid_on?, note?}: paid extra outside the plan (the balance comes down).
