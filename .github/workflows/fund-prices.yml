@@ -1,0 +1,29 @@
+# Fund prices: once a day, fetches weekly prices from Alpha Vantage for the funds on the
+# fund screener's watchlist that are due (new, or a week old) and sends them to Glacier.
+# Needs the repository secrets ALPHAVANTAGE_KEY (a free key) and DEPLOY_KEY.
+# The log shows counts only. Run it by hand from the Actions tab after adding a fund.
+name: Fund prices
+
+on:
+  schedule:
+    - cron: "30 11 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fund-prices
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch and send prices
+        env:
+          ALPHAVANTAGE_KEY: ${{ secrets.ALPHAVANTAGE_KEY }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: python scripts/fund_prices.py

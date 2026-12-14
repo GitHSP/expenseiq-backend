@@ -429,6 +429,7 @@ from .extra_paid import ExtraPayment  # noqa: E402,F401
 from .credit import CreditScore  # noqa: E402,F401
 from .widget import WidgetKey  # noqa: E402,F401
 from .well import WellCheckin, WellDay, WellPlan  # noqa: E402,F401
+from .funds import FundPrices, WatchFund  # noqa: E402,F401
 
 
 class ExchangeRate(models.Model):

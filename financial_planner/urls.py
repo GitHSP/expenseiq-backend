@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views
+from . import funds, views
 
 urlpatterns = [
     # ── Debts ──
@@ -50,6 +50,9 @@ urlpatterns = [
     path('outlook/',                        views.OutlookView.as_view(),              name='fp-outlook'),
     path('net-worth/',                      views.NetWorthView.as_view(),             name='fp-net-worth'),
     path('invest-room/',                    views.InvestRoomView.as_view(),           name='fp-invest-room'),
+    path('funds/',                          funds.FundsView.as_view(),                name='fp-funds'),
+    path('funds/feed/',                     funds.FundFeedView.as_view(),             name='fp-funds-feed'),
+    path('funds/<int:pk>/',                 funds.FundDetailView.as_view(),           name='fp-fund-detail'),
 
     # ── Checklist ──
     path('plans/<int:plan_id>/checklist/', views.ChecklistItemListCreateView.as_view(),  name='fp-checklist-list'),
