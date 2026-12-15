@@ -18,6 +18,8 @@ D0 = Decimal("0")
 EXTRAS = Decimal("0.10")         # gifts, transfers, surprises
 MAX_DAYS = 120
 # Day-to-day spending you don't have while away (left out of the bills at home).
+# Words that mean "the deposits into my emergency fund accounts" in a leave-out.
+FUND_WORDS = re.compile(r"fund|deposit|saving|wealthsimple|tfsa|rrsp", re.I)
 LOCAL_SPEND = re.compile(r"grocer|\bgas\b|fuel|petrol|dining|eating out|restaurant|coffee|take ?out|food|lunch|snack", re.I)
 
 # key: (name, currency, (low, usual, peak) CAD return fare per person, daily per person in currency, peak months, aliases)
@@ -129,10 +131,11 @@ def _covered_on(user, fund, today, start, cost, horizon=365):
     return start.isoformat() if balance >= cost and start else None
 
 
-def _suggest_length(user, destination, start, travellers, ticket, daily, daily_currency, today, skip, unpaid=False):
+def _suggest_length(user, destination, start, travellers, ticket, daily, daily_currency, today, skip, unpaid=False,
+                    changes=None, extra_costs=None):
     """No return date: plan as many days as the fund covers (7 to 30), else two weeks."""
     probe = plan(user, destination, start, start + timedelta(days=DEFAULT_DAYS), travellers, ticket, daily,
-                 daily_currency, today, skip, unpaid)
+                 daily_currency, today, skip, unpaid, changes, extra_costs)
     if not probe["ok"]:
         return probe
     f = probe["funding"]
@@ -141,7 +144,7 @@ def _suggest_length(user, destination, start, travellers, ticket, daily, daily_c
                        Decimal(probe["pay"]["lost_per_day"])) if f else None
     days = DEFAULT_DAYS if fits is None else max(MIN_DAYS, min(fits, LONGEST_SUGGESTED))
     out = plan(user, destination, start, start + timedelta(days=days), travellers, ticket, daily,
-               daily_currency, today, skip, unpaid)
+               daily_currency, today, skip, unpaid, changes, extra_costs)
     if out["ok"]:
         out["suggested_days"] = {"days": days, "fits": fits,
                                  "why": ("what the fund covers" if fits is not None and MIN_DAYS <= fits <= LONGEST_SUGGESTED
@@ -167,11 +170,15 @@ def _citizenship(user, start, end, today):
 
 
 def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, daily_currency=None, today=None,
-         skip=None, unpaid=False):
-    """The whole plan as a dict (amounts as strings, CAD unless named). `skip`: names of
-    bills to leave out of this plan only (the Planner itself is never changed)."""
+         skip=None, unpaid=False, changes=None, extra_costs=None):
+    """The whole plan as a dict (amounts as strings, CAD unless named). Edits to this
+    plan only (the Planner itself is never changed):
+      skip: names of bills (or fund deposits) to leave out;
+      changes: [{"name": "credit cards" | a bill's name, "amount": 50 | "minimum"}];
+      extra_costs: [{"label": "Gifts", "amount": 300}] added to the trip cost."""
     if end is None and start is not None:
-        return _suggest_length(user, destination, start, travellers, ticket, daily, daily_currency, today, skip, unpaid)
+        return _suggest_length(user, destination, start, travellers, ticket, daily, daily_currency, today, skip, unpaid,
+                               changes, extra_costs)
     skip = [w.strip().lower() for w in (skip or []) if str(w).strip()]
     skip_hit = set()
     from django.utils import timezone
@@ -216,7 +223,16 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
         return {"ok": False, "message": f"I don't have today's {d_cur} rate yet. Open the Investments page once, then ask again."}
     spending = _money(d_total / rate) if rate else _money(d_total)
     extras = _money((tickets + spending) * EXTRAS)
-    trip = _money(tickets + spending + extras)
+    added = []
+    for c in extra_costs or []:
+        try:
+            amount = _money(Decimal(str(c.get("amount"))))
+        except Exception:
+            continue
+        if amount > 0:
+            added.append({"label": str(c.get("label") or "Other").strip()[:60] or "Other", "amount": str(amount)})
+    added_total = sum((Decimal(c["amount"]) for c in added), D0)
+    trip = _money(tickets + spending + extras + added_total)
 
     # Back home while away: bills and paycheques from the day you leave to the day you're back.
     # Unpaid time off: each paycheque that pays for days away is cut by those days.
@@ -241,6 +257,42 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
     def to_fund(e, kind):
         return kind in ("savings", "bonus_pay") or (e["recurring_item"] is not None and e["recurring_item"].pk in fund_items)
 
+    edits = []
+    for c in changes or []:
+        name = str(c.get("name") or "").strip().lower()
+        to = c.get("amount")
+        if not name or to in (None, ""):
+            continue
+        if str(to).strip().lower() in ("min", "minimum", "minimums", "the minimum"):
+            to = "minimum"
+        else:
+            try:
+                to = _money(Decimal(str(to).replace("$", "").replace(",", "")))
+            except Exception:
+                continue
+        edits.append([name, to, False])
+    CARDS = re.compile(r"^(?:all )?(?:the )?(?:credit )?cards?(?: payments?)?$|^credit cards?(?: payments?)?$")
+
+    def changed(e, row):
+        """This plan's own amount for a bill, if the user asked to change it."""
+        debt = e.get("debt")
+        for ed in edits:
+            name, to = ed[0], ed[1]
+            hit = (name in e["label"].lower()
+                   or (CARDS.match(name) and debt is not None and debt.debt_type == "credit_card")
+                   or (debt is not None and name in debt.name.lower()))
+            if not hit:
+                continue
+            if to == "minimum":
+                if debt is None:
+                    continue
+                to = _money(min(Decimal(debt.minimum_payment), Decimal(row["amount"])))
+            ed[2] = True
+            if to != Decimal(row["amount"]):
+                row["was"], row["amount"] = row["amount"], str(to)
+            return row
+        return row
+
     bills, pay, skipped, mine, saving = [], [], [], [], []
     for e in payments(user, end, today, undated="careful"):
         if not (start <= e["date"] <= end) or e["by_card"]:
@@ -251,15 +303,18 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
         if e["amount"] > 0:
             row["full"], row["amount"] = row["amount"], str(_money(paid(e["date"], e["amount"])))
             pay.append(row)
-        elif to_fund(e, kind):
+        elif to_fund(e, kind) and not any(w in e["label"].lower() or FUND_WORDS.search(w) for w in skip):
             saving.append(row)
+        elif to_fund(e, kind):
+            skip_hit |= {w for w in skip if w in e["label"].lower() or FUND_WORDS.search(w)}
+            mine.append(row)
         elif any(w in e["label"].lower() for w in skip):
             skip_hit |= {w for w in skip if w in e["label"].lower()}
             mine.append(row)
         elif LOCAL_SPEND.search(e["label"]):
             skipped.append(row)
         else:
-            bills.append(row)
+            bills.append(changed(e, row))
     bills_total = sum((Decimal(b["amount"]) for b in bills), D0)
     pay_total = sum((Decimal(p["amount"]) for p in pay), D0)
     saving_total = sum((Decimal(b["amount"]) for b in saving), D0)
@@ -280,7 +335,7 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
         elif to_fund(e, kind):
             back_saving.append(row)
         else:
-            back_bills.append(row)
+            back_bills.append(changed(e, row))
     back_bills_total = sum((Decimal(b["amount"]) for b in back_bills), D0)
     back_pay_total = sum((Decimal(b["amount"]) for b in back_pay), D0)
     back_saving_total = sum((Decimal(b["amount"]) for b in back_saving), D0)
@@ -369,8 +424,9 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
                     "range": [fares[0], fares[2]]},
         "spending": {"daily": str(d_amount), "currency": d_cur, "total_local": str(_money(d_total)),
                      "cad": str(spending), "source": d_source, "rate": float(rate) if rate else None},
-        "extras": str(extras), "trip_total": str(trip),
-        "home": {"left_out": skipped, "left_out_by_you": mine, "not_found": [w for w in skip if w not in skip_hit], "bills": bills, "bills_total": str(_money(bills_total)),
+        "extras": str(extras), "extra_costs": added, "trip_total": str(trip),
+        "home": {"left_out": skipped, "left_out_by_you": mine, "not_found": [w for w in skip if w not in skip_hit] + [ed[0] for ed in edits if not ed[2]],
+                 "changed": [{"name": ed[0], "to": "minimum" if ed[1] == "minimum" else str(ed[1])} for ed in edits if ed[2]], "bills": bills, "bills_total": str(_money(bills_total)),
                  "to_fund": saving, "to_fund_total": str(_money(saving_total)), "paycheques": pay,
                  "pay_total": str(_money(pay_total)), "short": str(_money(home_short))},
         "pay": {"unpaid": bool(unpaid), "period_days": period, "lost": str(_money(lost[0])),
@@ -386,7 +442,8 @@ def chart(p):
     the cost rows and headline the chart card uses."""
     rows = [{"label": "Tickets", "amount": float(p["tickets"]["total"])},
             {"label": f"Spending in {p['destination'].replace('the ', '')}", "amount": float(p["spending"]["cad"])},
-            {"label": "Extras (10%)", "amount": float(p["extras"])}]
+            {"label": "Extras (10%)", "amount": float(p["extras"])}] + [
+            {"label": c["label"], "amount": float(c["amount"])} for c in p.get("extra_costs") or []]
     return {"kind": "vacation", "type": "plan", "title": f"Trip to {p['destination']}", "x": "label",
             "series": [{"key": "amount", "name": "Cost"}], "data": rows, "unit": "$",
             "headline": {"label": "Trip cost", "value": float(p["trip_total"]),
@@ -437,6 +494,12 @@ def summary(p):
     mine = sorted({b["label"] for b in h.get("left_out_by_you") or []})
     if mine:
         out.append(f"Left out of this plan only (your Planner isn't changed): {', '.join(mine)}.")
+    ch = [b for b in h["bills"] + (p.get("back") or {}).get("bills", []) if b.get("was")]
+    if ch:
+        out.append("Changed in this plan only (your Planner isn't changed): " + ", ".join(
+            f"{b['label']} {cad(b['amount'])} (was {cad(b['was'])})" for b in ch[:6]) + (f", +{len(ch) - 6} more" if len(ch) > 6 else "") + ".")
+    if p.get("extra_costs"):
+        out.append("Added to the trip cost: " + ", ".join(f"{c['label']} {cad(c['amount'])}" for c in p["extra_costs"]) + ".")
     for w in h.get("not_found") or []:
         out.append(f"I couldn't find a bill matching \"{w}\" while you're away.")
     hints = []
@@ -474,10 +537,12 @@ def reply(p):
                  + (f" ≈ {cad(s['cad'])}" if s["currency"] != "CAD" else "")
                  + (" (a typical amount; say \"budget ₹3000 a day\" to change it)" if s["source"] == "estimate" else ""))
     lines.append(f"- Extras, 10% (gifts, transfers, surprises): {cad(p['extras'])}")
+    for x in p.get("extra_costs") or []:
+        lines.append(f"- {x['label']}: {cad(x['amount'])} (added by you)")
     lines += ["", f"**Back home while you're away**"]
     if h["bills"]:
         lines.append(f"- Bills due: {cad(h['bills_total'])} (" + ", ".join(
-            f"{b['label']} {cad(b['amount'])} {_d(b['date'])}" for b in h["bills"][:5])
+            f"{b['label']} {cad(b['amount'])}{' (was ' + cad(b['was']) + ')' if b.get('was') else ''} {_d(b['date'])}" for b in h["bills"][:5])
                      + (f", +{len(h['bills']) - 5} more" if len(h["bills"]) > 5 else "") + ")")
     else:
         lines.append("- No bills fall due while you're away.")

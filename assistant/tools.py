@@ -977,7 +977,7 @@ def _investment_brief(inv):
 
 
 def plan_vacation(user, destination, start, end, travellers=1, ticket_per_person=None, daily_budget=None,
-                  daily_currency=None, leave_out=None, unpaid=None, **kwargs):
+                  daily_currency=None, leave_out=None, unpaid=None, change_bills=None, extra_costs=None, **kwargs):
     """A trip's money plan: cost (tickets, spending there, extras), bills back home while
     away, the emergency fund accounts on the day they leave, citizenship days, suggestions."""
     from datetime import date as _date
@@ -989,7 +989,9 @@ def plan_vacation(user, destination, start, end, travellers=1, ticket_per_person
     p = trip.plan(user, destination, s, e, travellers=travellers or 1, ticket=ticket_per_person,
                   daily=daily_budget, daily_currency=daily_currency,
                   skip=leave_out if isinstance(leave_out, list) else ([leave_out] if leave_out else None),
-                  unpaid=bool(unpaid if unpaid is not None else trip.unpaid_default(user)))
+                  unpaid=bool(unpaid if unpaid is not None else trip.unpaid_default(user)),
+                  changes=[c for c in (change_bills or []) if isinstance(c, dict)],
+                  extra_costs=[c for c in (extra_costs or []) if isinstance(c, dict)])
     if not p["ok"]:
         return p
     return {**p, "summary": trip.summary(p), "plan_text": trip.reply(p), "chart": trip.chart(p),
@@ -2150,7 +2152,18 @@ TOOL_SCHEMAS = [
                                                           "days away). Leave it out to use what the user told Aurora before."},
             "leave_out": {"type": "array", "items": {"type": "string"},
                           "description": "Names of bills to leave out of THIS PLAN ONLY (e.g. ['transit pass', "
-                                         "'education loan']). The Planner is not changed."}},
+                                         "'education loan'], or 'fund deposits' to pause the deposits into the "
+                                         "emergency fund accounts). The Planner is not changed."},
+            "change_bills": {"type": "array", "description": (
+                "Change what a bill costs in THIS PLAN ONLY (while away and the two weeks back). name: a bill's or "
+                "debt's name, or 'credit cards' for every card payment; amount: a number in CAD, or 'minimum' for a "
+                "debt's minimum payment. The Planner is not changed."),
+                "items": {"type": "object", "properties": {
+                    "name": {"type": "string"}, "amount": {"type": ["number", "string"]}}, "required": ["name", "amount"]}},
+            "extra_costs": {"type": "array", "description": "Costs the user adds to the trip (visa, gifts, a wedding, insurance).",
+                            "items": {"type": "object", "properties": {
+                                "label": {"type": "string"}, "amount": {"type": "number", "description": "CAD"}},
+                                "required": ["label", "amount"]}}},
             "required": ["destination", "start", "end"]},
     },
     {

@@ -781,6 +781,8 @@ def vacation(user, q, history, today):
     if _is_trip_plan(q) and (said.get("destination") or said.get("start")):
         pieces = [q]                                       # a new trip
     elif first is not None and said and (TRIP_FOLLOW.search(q) or _asked_about_trip(history)):
+        if any(not (TRIP_FOLLOW.search(a) or _just_dates(trip, a, today)) for a in asked[first + 1:]):
+            return None                                    # the AI may have changed the plan since: it redoes it
         pieces = [asked[first]] + [a for a in asked[first + 1:] if TRIP_FOLLOW.search(a) or _just_dates(trip, a, today)] + [q]
     elif _is_trip_plan(q) and first is None and not said:
         pieces = [q]                                       # "plan my vacation": ask where and when

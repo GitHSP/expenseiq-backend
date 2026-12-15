@@ -260,3 +260,64 @@ class RememberUnpaidTests(TestCase):
         r = answer(user, "my vacation is not paid", today=TODAY, history=history)
         self.assertTrue(r["charts"][0]["plan"]["pay"]["unpaid"])
         self.assertGreater(Decimal(r["charts"][0]["plan"]["pay"]["lost"]), 0)
+
+
+@mock.patch("financial_planner.fx._fetch")
+class PlanEditTests(TestCase):
+    """Aurora edits her own plan (card payments at minimum, a bill's amount, added costs,
+    paused fund deposits); the Planner and debts never change."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="ed@example.test", username="ed", password="x-Test-12345")
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=Decimal("4000"), due_day=15, category="income")
+        self.phone = RecurringItem.objects.create(user=self.user, label="Phone", amount=Decimal("60"), due_day=20,
+                                                  category="fixed_expense")
+        Debt.objects.create(user=self.user, name="Visa", debt_type="credit_card", current_balance=Decimal("3000"),
+                            credit_limit=Decimal("5000"), annual_interest_rate=Decimal("20"),
+                            minimum_payment=Decimal("75"), due_day=22)
+        from financial_planner.models import Investment
+        item = RecurringItem.objects.create(user=self.user, label="CIBC Savings", amount=Decimal("100"), due_day=16,
+                                            category="fixed_expense")
+        Investment.objects.create(user=self.user, kind="rd", name="CIBC Savings", currency="CAD", start_date=date(2026, 1, 16),
+                                  payment=Decimal("100"), payment_frequency="monthly", rate=Decimal("0"),
+                                  in_emergency_fund=True, recurring_item=item)
+
+    def test_edits_change_the_plan_only(self, _fetch):
+        base = plan(self.user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY)
+        card = next(b for b in base["home"]["bills"] if "Visa" in b["label"])           # the Planner pays $75
+        p = plan(self.user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY,
+                 changes=[{"name": "credit cards", "amount": 50}, {"name": "phone", "amount": 40},
+                          {"name": "gym", "amount": 10}],
+                 extra_costs=[{"label": "Gifts", "amount": 300}], skip=["fund deposits"])
+        bills = {b["label"]: b for b in p["home"]["bills"]}
+        self.assertEqual((bills[card["label"]]["amount"], bills[card["label"]]["was"]), ("50.00", "75.00"))
+        self.assertEqual((bills["Phone"]["amount"], bills["Phone"]["was"]), ("40.00", "60.00"))
+        self.assertEqual(Decimal(p["trip_total"]), Decimal(base["trip_total"]) + 300)
+        self.assertEqual(p["home"]["to_fund"], [])
+        self.assertIn("CIBC Savings", [b["label"] for b in p["home"]["left_out_by_you"]])
+        self.assertEqual(p["home"]["not_found"], ["gym"])
+        from financial_planner import vacation as trip
+        s = trip.summary(p)
+        self.assertIn("Changed in this plan only", s)
+        self.assertIn("Gifts", s)
+        self.phone.refresh_from_db()
+        self.assertEqual(self.phone.amount, Decimal("60"))                   # the Planner is untouched
+        self.assertEqual(Debt.objects.get(user=self.user).minimum_payment, Decimal("75"))
+        # "minimum" uses the debt's minimum payment (never more than the Planner pays).
+        m = plan(self.user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY,
+                 changes=[{"name": "visa", "amount": "minimum"}])
+        self.assertEqual(next(b for b in m["home"]["bills"] if "Visa" in b["label"])["amount"], "75.00")
+
+    def test_the_ai_tool_takes_edits(self, _fetch):
+        from .tools import plan_vacation
+        r = plan_vacation(self.user, "vancouver", "2027-03-03", "2027-03-24",
+                          change_bills=[{"name": "phone", "amount": 40}], extra_costs=[{"label": "Visa fee", "amount": 100}])
+        self.assertTrue(r["ok"])
+        self.assertIn("Visa fee", [c["label"] for c in r["chart"]["data"]])
+
+    def test_after_an_ai_edit_follow_ups_go_to_the_ai(self, _fetch):
+        history = [{"role": "user", "content": "plan my vacation to vancouver from Mar 3 to Mar 24"},
+                   {"role": "assistant", "content": "…"},
+                   {"role": "user", "content": "make the card payments minimum, trip plan only"},
+                   {"role": "assistant", "content": "…"}]
+        self.assertIsNone(answer(self.user, "ticket is $450", today=TODAY, history=history))
