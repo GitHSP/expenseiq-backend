@@ -726,43 +726,49 @@ TRIP_FOLLOW = re.compile(
     r"|\d\s*(k\b)?\s*(inr|rupees|rs|usd|cad|aed|eur|gbp)?\s*(a|per|/|each)\s*day"
     r"|\b(\d|two|three|four|five|six)\s*(people|persons|adults|travell?ers|of us)\b"
     r"|\b(leave|leaving|return|returning|come back|coming back|instead)\b.*\d"
-    r"|\bfor\s+(\d+|a|one|two|three|four)\s*(days?|weeks?)\b")
+    r"|\bfor\s+(\d+|a|one|two|three|four)\s*(days?|weeks?)\b|\bhow (many days|long)\b"
+    r"|\b(leave out|leave off|exclude|excluding|without|skip|remove|ignore|not counting|don'?t (count|include|add)|do not (count|include|add))\b")
+
+
+HOW_LONG = re.compile(r"\b(how many days|how long|how much time|how many weeks)\b")
 
 
 def _is_trip_plan(q):
     from financial_planner.vacation import find_destination
-    return bool(TRIP.search(q) and (TRIP_PLAN.search(q) or find_destination(q)))
+    return bool((TRIP.search(q) or (HOW_LONG.search(q) and find_destination(q)))
+                and (TRIP_PLAN.search(q) or find_destination(q)))
 
 
 def vacation(user, q, history, today):
     """ "Plan my vacation to India Mar 3 to Mar 24", and follow-ups to it ("ticket is
     $1450", "budget ₹2000 a day", "2 people", "leave Mar 5 instead")."""
     from financial_planner import vacation as trip
-    if _is_trip_plan(q):
-        pieces = [q]
-    elif TRIP_FOLLOW.search(q):
-        asked = [" ".join(str(m.get("content") or "").lower().split()) for m in (history or [])
-                 if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str)][-6:]
-        start = next((i for i in range(len(asked) - 1, -1, -1) if _is_trip_plan(asked[i])), None)
-        if start is None:
-            return None
-        pieces = [asked[start]] + [a for a in asked[start + 1:] if TRIP_FOLLOW.search(a)] + [q]
+    asked = [" ".join(str(m.get("content") or "").lower().split()) for m in (history or [])
+             if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str)][-8:]
+    first = next((i for i in range(len(asked) - 1, -1, -1)
+                  if _is_trip_plan(asked[i]) and trip.parse_request(asked[i], today)["destination"]), None)
+    said = {k: v for k, v in trip.parse_request(q, today).items() if v is not None and k != "ticket_total"}
+    if _is_trip_plan(q) and (said.get("destination") or said.get("start")):
+        pieces = [q]                                       # a new trip
+    elif first is not None and TRIP_FOLLOW.search(q) and said:
+        pieces = [asked[first]] + [a for a in asked[first + 1:] if TRIP_FOLLOW.search(a)] + [q]
+    elif _is_trip_plan(q) and first is None and not said:
+        pieces = [q]                                       # "plan my vacation": ask where and when
     else:
-        return None
+        return None                                        # anything else about a trip: the AI
     want = trip.merge(pieces, today)
     if not want.get("destination"):
         return {"reply": 'Where are you going, and when? For example: "plan my vacation to India Mar 3 to Mar 24".',
                 "intent": "vacation"}
     if not want.get("start"):
         return {"reply": 'Which dates? For example: "Mar 3 to Mar 24", or "Mar 3 for 3 weeks".', "intent": "vacation"}
-    if not want.get("end"):
-        return {"reply": 'When are you back? For example: "to Mar 24", or "for 3 weeks".', "intent": "vacation"}
     people = want.get("travellers") or 1
     ticket = want.get("ticket")
     if ticket and want.get("ticket_total"):
         ticket = ticket / people
-    p = trip.plan(user, want["destination"], want["start"], want["end"], travellers=people, ticket=ticket,
-                  daily=want.get("daily"), daily_currency=want.get("daily_currency"), today=today)
+    p = trip.plan(user, want["destination"], want["start"], want.get("end"), travellers=people, ticket=ticket,
+                  daily=want.get("daily"), daily_currency=want.get("daily_currency"), today=today,
+                  skip=want.get("skip"))
     if not p["ok"]:
         return {"reply": p["message"], "intent": "vacation"}
     return {"reply": trip.summary(p), "intent": "vacation", "charts": [trip.chart(p)]}

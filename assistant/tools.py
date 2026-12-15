@@ -977,7 +977,7 @@ def _investment_brief(inv):
 
 
 def plan_vacation(user, destination, start, end, travellers=1, ticket_per_person=None, daily_budget=None,
-                  daily_currency=None, **kwargs):
+                  daily_currency=None, leave_out=None, **kwargs):
     """A trip's money plan: cost (tickets, spending there, extras), bills back home while
     away, the emergency fund accounts on the day they leave, citizenship days, suggestions."""
     from datetime import date as _date
@@ -987,7 +987,8 @@ def plan_vacation(user, destination, start, end, travellers=1, ticket_per_person
     except ValueError:
         return {"ok": False, "message": "start and end must be dates (YYYY-MM-DD)."}
     p = trip.plan(user, destination, s, e, travellers=travellers or 1, ticket=ticket_per_person,
-                  daily=daily_budget, daily_currency=daily_currency)
+                  daily=daily_budget, daily_currency=daily_currency,
+                  skip=leave_out if isinstance(leave_out, list) else ([leave_out] if leave_out else None))
     if not p["ok"]:
         return p
     return {**p, "summary": trip.summary(p), "plan_text": trip.reply(p), "chart": trip.chart(p),
@@ -2143,7 +2144,10 @@ TOOL_SCHEMAS = [
             "travellers": {"type": "integer", "description": "How many people (default 1)."},
             "ticket_per_person": {"type": "number", "description": "The user's real return fare per person in CAD, if given."},
             "daily_budget": {"type": "number", "description": "The user's spending per day there (whole group), if given."},
-            "daily_currency": {"type": "string", "enum": ["CAD", "INR", "USD", "EUR", "GBP", "AED", "AUD"]}},
+            "daily_currency": {"type": "string", "enum": ["CAD", "INR", "USD", "EUR", "GBP", "AED", "AUD"]},
+            "leave_out": {"type": "array", "items": {"type": "string"},
+                          "description": "Names of bills to leave out of THIS PLAN ONLY (e.g. ['transit pass', "
+                                         "'education loan']). The Planner is not changed."}},
             "required": ["destination", "start", "end"]},
     },
     {

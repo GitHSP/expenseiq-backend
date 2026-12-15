@@ -78,6 +78,24 @@ class VacationPlanTests(TestCase):
         self.assertFalse(plan(self.user, "Atlantis", date(2027, 3, 3), date(2027, 3, 9), today=TODAY)["ok"])
         self.assertFalse(plan(self.user, "India", date(2027, 3, 9), date(2027, 3, 3), today=TODAY)["ok"])
 
+    def test_first_two_weeks_back_and_fund_on_return(self, _fetch):
+        p = plan(self.user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY)
+        self.assertEqual(p["back"]["until"], "2027-04-07")
+        self.assertIn("Rent", [b["label"] for b in p["back"]["bills"]])         # Apr 1, after you're back
+        self.assertEqual(p["back"]["pay_total"], "0.00")                        # next pay is Apr 15
+        self.assertEqual(Decimal(p["back"]["short"]), Decimal(p["back"]["bills_total"]))
+        self.assertGreaterEqual(Decimal(p["funding"]["at_return"]), Decimal(p["funding"]["after_trip"]))
+
+    def test_suggests_a_length_from_the_fund(self, _fetch):
+        from financial_planner.vacation import afford_days
+        self.assertEqual(afford_days(Decimal("1100"), Decimal("500"), Decimal("50")), 10)   # 1000 - 500 = 500 / 50
+        p = plan(self.user, "India", date(2027, 3, 3), None, today=TODAY)
+        self.assertEqual(p["suggested_days"]["days"], 30)                    # the fund covers more; capped at 30
+        self.assertEqual(p["end"], "2027-04-02")
+        r = answer(self.user, "how many days can I go to India from Mar 3", today=TODAY)
+        self.assertEqual(r["intent"], "vacation")
+        self.assertIn("You didn't say how long", r["reply"])
+
     def test_aurora_answers_and_follow_ups(self, _fetch):
         r = answer(self.user, "plan my vacation to India from Mar 3 to Mar 24", today=TODAY)
         self.assertEqual(r["intent"], "vacation")
@@ -104,3 +122,51 @@ class VacationPlanTests(TestCase):
         self.assertIn("for the trip", r["summary"])
         self.assertEqual(r["chart"]["kind"], "vacation")
         self.assertFalse(plan_vacation(self.user, "India", "soon", "later")["ok"])
+
+
+@mock.patch("financial_planner.fx._fetch")
+class LeaveOutTests(TestCase):
+    """Leaving a bill out changes the plan only, never the Planner."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="lo@example.test", username="lo", password="x-Test-12345")
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=Decimal("4000"), due_day=15, category="income")
+        self.pass_ = RecurringItem.objects.create(user=self.user, label="Transit pass", amount=Decimal("156"), due_day=5,
+                                                  category="fixed_expense")
+        RecurringItem.objects.create(user=self.user, label="Phone", amount=Decimal("60"), due_day=20, category="fixed_expense")
+        self.history = [{"role": "user", "content": "plan my vacation to vancouver from Mar 3 to Mar 24"},
+                        {"role": "assistant", "content": "…"}]
+
+    def test_reads_leave_outs(self, _fetch):
+        from financial_planner.vacation import parse_request
+        self.assertEqual(parse_request("leave out the transit pass and education loan from the plan", TODAY)["skip"],
+                         ["transit pass", "education loan"])
+        self.assertEqual(parse_request("don't count my transit pass payment", TODAY)["skip"], ["transit pass"])
+
+    def test_leave_out_follow_up(self, _fetch):
+        before = plan(self.user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY)
+        self.assertEqual([b["label"] for b in before["home"]["bills"]], ["Transit pass", "Phone"])
+        r = answer(self.user, "leave out the transit pass and gym", today=TODAY, history=self.history)
+        p = r["charts"][0]["plan"]
+        self.assertEqual([b["label"] for b in p["home"]["bills"]], ["Phone"])
+        self.assertEqual([b["label"] for b in p["home"]["left_out_by_you"]], ["Transit pass"])
+        self.assertEqual(p["home"]["not_found"], ["gym"])
+        self.assertIn("your Planner isn't changed", r["reply"])
+        self.pass_.refresh_from_db()
+        self.assertTrue(self.pass_.is_active)                 # the real Planner item is untouched
+
+    def test_short_fund_says_what_it_covers(self, _fetch):
+        from financial_planner.models import EmergencyFund
+        EmergencyFund.objects.create(user=self.user, target_amount=Decimal("5000"), current_balance=Decimal("1500"))
+        p = plan(self.user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY)   # costs $4,477
+        at_leave = Decimal(p["funding"]["at_leave"])                          # $1,500 + deposits before Mar 3
+        self.assertEqual(Decimal(p["funding"]["short"]), Decimal("4477.00") - at_leave)
+        fits = int((at_leave / Decimal("1.1") - 500) / 170)
+        self.assertEqual(p["funding"]["fits_days"], fits)
+        self.assertTrue(any(f"covers about {fits} days" in t for t in p["suggestions"]))
+        none = plan(self.user, "vancouver", date(2027, 3, 3), None, today=TODAY)
+        self.assertEqual(none["suggested_days"]["days"], 7)                  # at least a week
+
+    def test_unclear_follow_ups_go_to_the_ai(self, _fetch):
+        self.assertIsNone(answer(self.user, "no no. Only for the vacation plan, not in the real planner",
+                                 today=TODAY, history=self.history))

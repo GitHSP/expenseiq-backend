@@ -75,6 +75,50 @@ def _fund_on(user, fund, today, day):
     return Decimal(fund.current_balance) + sum((a for d, a, _ in fund_deposits(user, today, day) if d <= day), D0)
 
 
+BACK_DAYS = 14
+DEFAULT_DAYS, MIN_DAYS, LONGEST_SUGGESTED = 14, 7, 30
+
+
+def afford_days(budget, tickets, per_day):
+    """Days the budget covers after the tickets, with the 10% extras on everything."""
+    if per_day <= 0:
+        return None
+    left = Decimal(budget) / (1 + EXTRAS) - tickets
+    return max(int(left / per_day), 0)
+
+
+def _covered_on(user, fund, today, start, cost, horizon=365):
+    """The first day from `start` the fund holds `cost`, within a year (else None)."""
+    from .investments import fund_deposits
+    balance = Decimal(fund.current_balance)
+    for d, amount, _ in fund_deposits(user, today, start + timedelta(days=horizon)):
+        balance += amount
+        if d >= start and balance >= cost:
+            return d.isoformat()
+    return start.isoformat() if balance >= cost and start else None
+
+
+def _suggest_length(user, destination, start, travellers, ticket, daily, daily_currency, today, skip):
+    """No return date: plan as many days as the fund covers (7 to 30), else two weeks."""
+    probe = plan(user, destination, start, start + timedelta(days=DEFAULT_DAYS), travellers, ticket, daily,
+                 daily_currency, today, skip)
+    if not probe["ok"]:
+        return probe
+    f = probe["funding"]
+    per_day = Decimal(probe["spending"]["cad"]) / DEFAULT_DAYS
+    fits = afford_days(Decimal(f["at_leave"]), Decimal(probe["tickets"]["total"]), per_day) if f else None
+    days = DEFAULT_DAYS if fits is None else max(MIN_DAYS, min(fits, LONGEST_SUGGESTED))
+    out = plan(user, destination, start, start + timedelta(days=days), travellers, ticket, daily,
+               daily_currency, today, skip)
+    if out["ok"]:
+        out["suggested_days"] = {"days": days, "fits": fits,
+                                 "why": ("what the fund covers" if fits is not None and MIN_DAYS <= fits <= LONGEST_SUGGESTED
+                                         else f"the fund covers {fits} days; this shows {LONGEST_SUGGESTED}" if fits and fits > LONGEST_SUGGESTED
+                                         else "the shortest trip worth the fare; the fund doesn't cover it yet" if fits is not None
+                                         else "no emergency fund set up, so two weeks")}
+    return out
+
+
 def _citizenship(user, start, end, today):
     from .citizen_models import CitizenProfile, Stay, Trip
     from .citizenship import earliest
@@ -90,8 +134,14 @@ def _citizenship(user, start, end, today):
             "before": before.isoformat() if before else None, "after": after.isoformat() if after else None}
 
 
-def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, daily_currency=None, today=None):
-    """The whole plan as a dict (amounts as strings, CAD unless named)."""
+def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, daily_currency=None, today=None,
+         skip=None):
+    """The whole plan as a dict (amounts as strings, CAD unless named). `skip`: names of
+    bills to leave out of this plan only (the Planner itself is never changed)."""
+    if end is None and start is not None:
+        return _suggest_length(user, destination, start, travellers, ticket, daily, daily_currency, today, skip)
+    skip = [w.strip().lower() for w in (skip or []) if str(w).strip()]
+    skip_hit = set()
     from django.utils import timezone
     from .fx import current_rates
     from .investments import emergency_fund
@@ -137,7 +187,7 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
     trip = _money(tickets + spending + extras)
 
     # Back home while away: bills and paycheques from the day you leave to the day you're back.
-    bills, pay, skipped = [], [], []
+    bills, pay, skipped, mine = [], [], [], []
     for e in payments(user, end, today, undated="careful"):
         if not (start <= e["date"] <= end) or e["by_card"]:
             continue
@@ -148,6 +198,9 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
             pay.append(row)
         elif kind in ("savings", "bonus_pay"):
             continue
+        elif any(w in e["label"].lower() for w in skip):
+            skip_hit |= {w for w in skip if w in e["label"].lower()}
+            mine.append(row)
         elif LOCAL_SPEND.search(e["label"]):
             skipped.append(row)
         else:
@@ -156,11 +209,32 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
     pay_total = sum((Decimal(p["amount"]) for p in pay), D0)
     home_short = max(bills_total - pay_total, D0)
 
+    # The first two weeks back: bills (day-to-day spending included again) and paycheques.
+    back_end = end + timedelta(days=BACK_DAYS)
+    back_bills, back_pay = [], []
+    for e in payments(user, back_end, today, undated="careful"):
+        if not (end < e["date"] <= back_end) or e["by_card"]:
+            continue
+        kind = e["key"][0] if e["key"] else None
+        row = {"date": e["date"].isoformat(), "label": re.sub(r"\s*\(.*?\)", "", e["label"]).strip() or e["label"],
+               "amount": str(_money(abs(e["amount"])))}
+        if e["amount"] > 0:
+            back_pay.append(row)
+        elif kind not in ("savings", "bonus_pay"):
+            back_bills.append(row)
+    back_bills_total = sum((Decimal(b["amount"]) for b in back_bills), D0)
+    back_pay_total = sum((Decimal(b["amount"]) for b in back_pay), D0)
+    back = {"until": back_end.isoformat(), "bills": back_bills, "bills_total": str(_money(back_bills_total)),
+            "paycheques": back_pay, "pay_total": str(_money(back_pay_total)),
+            "short": str(_money(max(back_bills_total - back_pay_total, D0)))}
+
     # Paying for it from the emergency fund accounts.
     fund, _linked = emergency_fund(user, today)
     funding = None
+    per_day = spending / days if days else D0                    # CAD a day there
     if fund is not None:
         at_leave = _fund_on(user, fund, today, start)
+        at_return = _fund_on(user, fund, today, end) - trip      # deposits carry on while you're away
         book_by = max(today, start - timedelta(days=75))
         at_booking = _fund_on(user, fund, today, book_by)
         after = at_leave - trip
@@ -172,7 +246,13 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
                    "after_percent": float(round(after / target * 100)) if target else None,
                    "short": str(_money(short)), "paycheques": n_pay,
                    "per_paycheque": str(_money(short / n_pay)) if short and n_pay else None,
-                   "book_by": book_by.isoformat(), "book_now": book_by == today, "at_booking": str(_money(at_booking))}
+                   "book_by": book_by.isoformat(), "book_now": book_by == today, "at_booking": str(_money(at_booking)),
+                   "at_return": str(_money(at_return)),
+                   "at_return_percent": float(round(at_return / target * 100)) if target else None}
+        if short:
+            fits = afford_days(at_leave, tickets, per_day)
+            funding["fits_days"] = fits                            # what the fund covers, same dates otherwise
+            funding["covered_on"] = _covered_on(user, fund, today, start, trip)
 
     citizenship = _citizenship(user, start, end, today) if cur != "CAD" else None
 
@@ -202,6 +282,19 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
     if funding and funding["after_percent"] is not None and Decimal(funding["after_trip"]) >= 0 and funding["after_percent"] < 50:
         tips.append(f"The trip leaves the emergency fund at about {funding['after_percent']:.0f}% of its target; "
                     "plan to rebuild it after you're back.")
+    if funding and funding.get("fits_days") is not None:
+        fits = funding["fits_days"]
+        if fits >= 5:
+            tips.append(f"What the fund will hold by {_d(start)} covers about {fits} days rather than {days}; "
+                        f'say "for {fits} days" to see that plan.')
+        else:
+            tips.append(f"By {_d(start)} the fund won't cover even the tickets and a short stay.")
+        if funding.get("covered_on"):
+            tips.append(f"Leaving on {_d(funding['covered_on'])} or later, the fund covers the whole {days}-day trip "
+                        "(your deposits keep adding up).")
+    if Decimal(back["short"]):
+        tips.append(f"In the two weeks after you're back, bills are {cad(back['short'])} more than the paycheques: "
+                    "keep that in chequing too, or plan to come back just after a payday.")
     if cur != "CAD":
         tips.append("Get travel medical insurance: provincial health coverage pays very little outside Canada.")
 
@@ -213,9 +306,9 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
         "spending": {"daily": str(d_amount), "currency": d_cur, "total_local": str(_money(d_total)),
                      "cad": str(spending), "source": d_source, "rate": float(rate) if rate else None},
         "extras": str(extras), "trip_total": str(trip),
-        "home": {"left_out": skipped, "bills": bills, "bills_total": str(_money(bills_total)), "paycheques": pay,
+        "home": {"left_out": skipped, "left_out_by_you": mine, "not_found": [w for w in skip if w not in skip_hit], "bills": bills, "bills_total": str(_money(bills_total)), "paycheques": pay,
                  "pay_total": str(_money(pay_total)), "short": str(_money(home_short))},
-        "funding": funding, "citizenship": citizenship, "suggestions": tips,
+        "funding": funding, "back": back, "citizenship": citizenship, "suggestions": tips,
         "note": "Fares and daily costs are typical estimates; replace them with your real quote and budget.",
     }
 
@@ -253,6 +346,25 @@ def summary(p):
                    "in chequing to cover them.")
     elif h["bills"]:
         out.append("Your paycheques cover the bills due while you're away.")
+    sd = p.get("suggested_days")
+    if sd:
+        out[0] += f" You didn't say how long, so this plans **{sd['days']} days** ({sd['why']})."
+    if f and f.get("at_return") is not None and not Decimal(f["short"]):
+        out.append(f"When you're back on {_d(p['end'])}, the fund should have about {cad(f['at_return'])}"
+                   + (f" ({f['at_return_percent']:.0f}% of its target)." if f.get("at_return_percent") is not None else "."))
+    if f and f.get("fits_days") is not None and f["fits_days"] >= 5:
+        out.append(f"What the fund will hold covers about **{f['fits_days']} days**"
+                   + (f", or the full trip if you leave on {_d(f['covered_on'])}." if f.get("covered_on") else "."))
+    b = p.get("back") or {}
+    if b.get("bills"):
+        out.append(f"First two weeks back (to {_d(b['until'])}): {cad(b['bills_total'])} in bills"
+                   + (f" and {cad(b['pay_total'])} in paycheques" if b.get("paycheques") else "")
+                   + (f"; keep **{cad(b['short'])}** for it." if Decimal(b["short"]) else ", covered."))
+    mine = sorted({b["label"] for b in h.get("left_out_by_you") or []})
+    if mine:
+        out.append(f"Left out of this plan only (your Planner isn't changed): {', '.join(mine)}.")
+    for w in h.get("not_found") or []:
+        out.append(f"I couldn't find a bill matching \"{w}\" while you're away.")
     hints = []
     if p["tickets"]["source"] == "estimate":
         hints.append('"ticket is $1,450"')
@@ -260,7 +372,7 @@ def summary(p):
         hints.append('"budget ₹2000 a day"' if p["spending"]["currency"] == "INR" else '"budget $150 a day"')
     if hints:
         out.append(f"The fare and daily costs are estimates; say {' or '.join(hints)} to use your own.")
-    return " ".join(out[:1]) + ("\n\n" + " ".join(out[1:]) if len(out) > 1 else "")
+    return out[0] + ("\n\n" + "\n".join(f"- {x}" for x in out[1:]) if len(out) > 1 else "")
 
 
 def _d(d):
@@ -295,6 +407,8 @@ def reply(p):
                      + (f", +{len(h['bills']) - 5} more" if len(h["bills"]) > 5 else "") + ")")
     else:
         lines.append("- No bills fall due while you're away.")
+    if h.get("left_out_by_you"):
+        lines.append("- Left out as you asked (only in this plan): " + ", ".join(sorted({b["label"] for b in h["left_out_by_you"]})))
     if h["left_out"]:
         names = sorted({b["label"] for b in h["left_out"]})
         lines.append(f"- Left out: {', '.join(names)} (day-to-day spending you won't have while away)")
@@ -376,7 +490,7 @@ def parse_request(text, today):
     """What a message says about a trip: destination, start, end, travellers, ticket
     (per person), daily budget and its currency. Missing ones are None."""
     t = " ".join(str(text or "").lower().split())
-    out = {"destination": find_destination(t), "start": None, "end": None, "travellers": None,
+    out = {"skip": _skips(t), "destination": find_destination(t), "start": None, "end": None, "travellers": None,
            "ticket": None, "daily": None, "daily_currency": None}
     dates = []
     for m in _DATE.finditer(t):
@@ -427,6 +541,22 @@ def parse_request(text, today):
     return out
 
 
+_SKIP = re.compile(r"\b(?:leave out|leave off|exclude|excluding|without|skip|remove|ignore|not counting|"
+                   r"don'?t (?:count|include|add)|do not (?:count|include|add))\s+(?:the\s+|my\s+|a\s+)?(.+)")
+_SKIP_END = re.compile(r"\s+(?:from|in|for|of)\s+(?:the\s+|my\s+|this\s+)?(?:vacation|trip|plan|holiday)\b.*$|[.!?].*$")
+
+
+def _skips(t):
+    """ "leave out the transit pass and education loan" → ["transit pass", "education loan"]."""
+    m = _SKIP.search(t)
+    if not m:
+        return None
+    rest = _SKIP_END.sub("", m.group(1)).strip()
+    names = [re.sub(r"^(?:the|my|a)\s+", "", x.strip()) for x in re.split(r",|\band\b|&", rest)]
+    names = [re.sub(r"\s+(?:payments?|bills?)$", "", x).strip() for x in names]
+    return [x for x in names if 2 < len(x) <= 40] or None
+
+
 def merge(pieces, today):
     """Several messages about the same trip, later ones winning."""
     out = {}
@@ -437,6 +567,8 @@ def merge(pieces, today):
         if p.get("days") and out.get("start"):
             p["end"] = out["start"] + timedelta(days=p["days"])
         for k, v in p.items():
-            if v is not None and k != "days":
+            if k == "skip" and v:
+                out["skip"] = list(dict.fromkeys((out.get("skip") or []) + v))   # leave-outs add up
+            elif v is not None and k not in ("days", "skip"):
                 out[k] = v
     return out
