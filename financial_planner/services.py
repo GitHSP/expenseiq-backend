@@ -342,7 +342,7 @@ def _desired_items(user, year=None, month=None, balances=None):
     # payday until the fund is full; then it's part of what's left over, as before.
     if fund and year and month:
         room = max(fund.target_amount - fund.current_balance, Decimal("0.00"))
-        for day, amount in extra_paycheques(user, desired):
+        for day, amount in extra_paycheques(user, desired, main_only=True):
             put = min(amount, room)
             if put <= 0:
                 break
@@ -408,14 +408,20 @@ def _desired_items(user, year=None, month=None, balances=None):
     return desired, top_debt
 
 
-def extra_paycheques(user, desired):
+def extra_paycheques(user, desired, main_only=False):
     """The paycheques past the regular 2 a month (biweekly) or 4 (weekly) in a month's
     items: [(day, amount CAD)]. A bonus a couple of months a year, not planned on
-    (outlook.PAY_PER_MONTH)."""
+    (outlook.PAY_PER_MONTH). main_only: only the main paycheque's (the income with the
+    biggest single amount, as Cash flow's paydays), not a small side income's."""
     from .models import RecurringItem
     from .outlook import PAY_PER_MONTH
     regular = dict(RecurringItem.objects.filter(user=user, category="income", frequency__in=PAY_PER_MONTH)
                    .values_list("id", "frequency"))
+    if main_only:
+        pays = [(f["amount"], rest[0]) for (kind, *rest), f in desired
+                if kind == "recurring" and f["category"] == "income" and rest]
+        main = max(pays)[1] if pays else None
+        regular = {k: v for k, v in regular.items() if k == main}
     seen, out = {}, []
     for (kind, *rest), f in sorted(desired, key=lambda kf: kf[1].get("due_day") or 0):
         if kind == "recurring" and f["category"] == "income" and rest and rest[0] in regular:

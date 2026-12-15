@@ -372,6 +372,15 @@ class RecurringFrequencyTests(TestCase):
         self.assertEqual(fund.current_balance, Decimal("1000.00"))
         self.assertEqual(plan_for(10).checklist_items.filter(label__startswith="Emergency fund — bonus").count(), 1)
 
+        # A small side income's third payment isn't the bonus paycheque: only the main pay's is.
+        self.add(label="Side gig", amount="150", frequency="biweekly", anchor_date="2026-12-02")    # Dec 2, 16, 30
+        fund.current_balance = Decimal("300")
+        fund.save()
+        dec = plan_for(12)
+        self.assertFalse(dec.checklist_items.filter(label__startswith="Emergency fund — bonus").exists())
+        fund.current_balance = Decimal("1000")
+        fund.save()
+
         # A full fund: the bonus is left over again (it goes to the debts' extra, as before).
         from financial_planner.services import _desired_items
         desired, _ = _desired_items(self.user, 2027, 1)
