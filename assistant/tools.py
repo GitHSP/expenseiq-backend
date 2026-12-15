@@ -631,8 +631,8 @@ def update_emergency_fund(user, current_balance=None, add_amount=None,
     changed = []
     for names, on in ((link, True), (unlink, False)):
         for name in ([names] if isinstance(names, str) else (names or [])):
-            inv, error = _find_one(Investment.objects.filter(user=user, is_active=True, kind__in=("rd", "fd")),
-                                   "name", name, "RD or FD")
+            inv, error = _find_one(Investment.objects.filter(user=user, is_active=True, kind__in=("rd", "fd", "portfolio")),
+                                   "name", name, "RD, FD or investment account")
             if error:
                 return {"ok": False, "message": error}
             inv.in_emergency_fund = on
@@ -2523,7 +2523,7 @@ TOOL_SCHEMAS = [
         "name": "update_emergency_fund",
         "description": (
             "Update the user's emergency fund. Use add_amount for a relative change "
-            "(\"I put $50 into savings\"), or current_balance to set it outright. link / unlink name RDs or FDs "
+            "(\"I put $50 into savings\"), or current_balance to set it outright. link / unlink name RDs, FDs or investment accounts (e.g. a TFSA) "
             "that make up the fund: then its balance is what they're worth now and their deposits are the monthly amount."
         ),
         "input_schema": {

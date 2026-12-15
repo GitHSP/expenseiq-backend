@@ -250,6 +250,35 @@ class EmergencyFundLinkTests(TestCase):
         self.assertNotIn(("savings",), [k for k, _ in _desired_items(user, 2026, 3)[0]])
 
 
+class EmergencyFundAccountTests(TestCase):
+    def test_an_investment_account_can_make_up_the_fund(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from .models import EmergencyFund, Investment
+        user = get_user_model().objects.create_user(email="efa@example.test", username="efa", password="x-Test-12345")
+        EmergencyFund.objects.create(user=user, target_amount=Decimal("5000"))
+        tfsa = Investment.objects.create(user=user, kind="portfolio", name="Test TFSA", currency="CAD",
+                                         start_date=date(2026, 1, 2), payment=Decimal("60"), payment_frequency="biweekly",
+                                         current_value=Decimal("500"), current_value_date=date.today())
+        api = APIClient()
+        api.force_authenticate(user)
+        self.assertIn(tfsa.id, [c["id"] for c in api.get("/api/fp/emergency-fund/").data["can_link"]])
+        res = api.patch("/api/fp/emergency-fund/", {"linked_ids": [tfsa.id]}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        tfsa.refresh_from_db()
+        self.assertTrue(tfsa.in_emergency_fund)
+        fund = api.get("/api/fp/emergency-fund/").data
+        self.assertEqual(Decimal(fund["current_balance"]), Decimal("500.00"))
+        self.assertEqual(Decimal(fund["monthly_contribution"]), Decimal("130.36"))     # 60 every 14 days: 365 / 14 x 60 / 12
+
+        # Aurora can link it by name too.
+        from assistant.tools import update_emergency_fund
+        Investment.objects.filter(pk=tfsa.pk).update(in_emergency_fund=False)
+        self.assertNotEqual(update_emergency_fund(user, link="Test TFSA").get("ok"), False)
+        tfsa.refresh_from_db()
+        self.assertTrue(tfsa.in_emergency_fund)
+
+
 class EmergencyFundRateTests(TestCase):
     def test_a_rupee_rd_uses_the_rate_of_the_users_rupee_payments(self):
         from django.contrib.auth import get_user_model

@@ -127,6 +127,10 @@ class RecurringItemDetailView(generics.RetrieveUpdateDestroyAPIView):
 # EMERGENCY FUND VIEWS
 # ─────────────────────────────────────────────
 
+# What can make up the emergency fund: deposits and investment accounts (a TFSA).
+FUND_KINDS = ("rd", "fd", "portfolio")
+
+
 class EmergencyFundView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -135,7 +139,7 @@ class EmergencyFundView(APIView):
         EmergencyFund.objects.get_or_create(user=user)
         fund, linked = emergency_fund(user)
         choices = [{"id": i.id, "name": i.name, "kind": i.kind, "currency": i.currency, "linked": i.in_emergency_fund}
-                   for i in Investment.objects.filter(user=user, is_active=True, kind__in=("rd", "fd"))]
+                   for i in Investment.objects.filter(user=user, is_active=True, kind__in=FUND_KINDS)]
         return {**EmergencyFundSerializer(fund).data, "linked": linked, "can_link": choices}
 
     def get(self, request):
@@ -144,13 +148,13 @@ class EmergencyFundView(APIView):
     def patch(self, request):
         fund, _ = EmergencyFund.objects.get_or_create(user=request.user)
         if "linked_ids" in request.data:
-            # Which RDs/FDs make up the fund (any others are unlinked).
+            # Which RDs/FDs/investment accounts make up the fund (any others are unlinked).
             try:
                 ids = {int(i) for i in (request.data.get("linked_ids") or [])}
             except (TypeError, ValueError):
                 return Response({"linked_ids": ["A list of investment ids."]}, status=status.HTTP_400_BAD_REQUEST)
             mine = Investment.objects.filter(user=request.user)
-            mine.filter(id__in=ids, kind__in=("rd", "fd")).update(in_emergency_fund=True)
+            mine.filter(id__in=ids, kind__in=FUND_KINDS).update(in_emergency_fund=True)
             mine.exclude(id__in=ids).update(in_emergency_fund=False)
             sync_current_month(request.user)
         data = {k: v for k, v in request.data.items() if k != "linked_ids"}

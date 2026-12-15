@@ -524,7 +524,7 @@ def emergency_fund(user, today=None):
         s = summarize(inv, today)
         worth = _to_cad(Decimal(str(s["value_now"])), inv.currency, rates)
         per_month = Decimal("0.00")
-        if inv.kind == "rd" and not s.get("matured") and s.get("payments_left") != 0:
+        if inv.kind in ("rd", "portfolio") and not s.get("matured") and s.get("payments_left") != 0:
             step = STEP_DAYS.get(inv.payment_frequency)
             per_month = Decimal(inv.payment) * (Decimal(365) / step / 12 if step else 1)
         per_month = _to_cad(per_month, inv.currency, rates)
