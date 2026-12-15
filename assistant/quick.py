@@ -281,6 +281,10 @@ def log_entry(user, text, today):
         return {"reply": msg, "intent": "undo",
                 "actions": [{"tool": "delete_expense", "input": {"title": last.title}, "message": msg}]}
 
+    # "july 29", "dec 3rd": a date, never an expense.
+    if re.fullmatch(rf"(?:on\s+)?{_MONTH}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s*\d{{4}})?|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}", low):
+        return None
+
     # "paid $300 on/to/towards RBC 7K": the card, when it names one; otherwise an expense.
     m = re.fullmatch(rf"(?:i\s+)?(?:just\s+)?(?:paid|pay|payed|made a payment of)\s+{AMT}\s+(?:on|to|towards|toward|for|into|at)\s+(.+?){WHEN}", low)
     if m:
@@ -727,10 +731,27 @@ TRIP_FOLLOW = re.compile(
     r"|\b(\d|two|three|four|five|six)\s*(people|persons|adults|travell?ers|of us)\b"
     r"|\b(leave|leaving|return|returning|come back|coming back|instead)\b.*\d"
     r"|\bfor\s+(\d+|a|one|two|three|four)\s*(days?|weeks?)\b|\bhow (many days|long)\b"
+    r"|\b(not paid|unpaid|no pay|without pay|paid leave|paid vacation)\b"
     r"|\b(leave out|leave off|exclude|excluding|without|skip|remove|ignore|not counting|don'?t (count|include|add)|do not (count|include|add))\b")
 
 
 HOW_LONG = re.compile(r"\b(how many days|how long|how much time|how many weeks)\b")
+
+
+PAY_STATEMENT = re.compile(r"\b(vacations?|time off|holidays?|leave|trips?)\b")
+TRIP_QUESTIONS = ("Which dates? For example", "Where are you going, and when?")
+
+
+def _just_dates(trip, text, today):
+    """A message that only gives dates ("july 29", "aug 3 to sep 1"): an answer to "Which dates?"."""
+    said = {k for k, v in trip.parse_request(text, today).items() if v is not None and k != "ticket_total"}
+    return bool(said) and said <= {"start", "end"} and len(text) <= 40
+
+
+def _asked_about_trip(history):
+    """Aurora's last reply asked for the trip's dates or destination."""
+    last = next((m for m in reversed(history or []) if isinstance(m, dict) and m.get("role") == "assistant"), None)
+    return bool(last and any(x in str(last.get("content") or "") for x in TRIP_QUESTIONS))
 
 
 def _is_trip_plan(q):
@@ -748,10 +769,19 @@ def vacation(user, q, history, today):
     first = next((i for i in range(len(asked) - 1, -1, -1)
                   if _is_trip_plan(asked[i]) and trip.parse_request(asked[i], today)["destination"]), None)
     said = {k: v for k, v in trip.parse_request(q, today).items() if v is not None and k != "ticket_total"}
+    # "my vacation is not paid": kept for every trip from now on.
+    pay_note = PAY_STATEMENT.search(q) and said.get("unpaid") is not None
+    if pay_note:
+        trip.remember_pay(user, said["unpaid"])
+        if first is None and not (said.keys() - {"unpaid"}):
+            return {"reply": ("Noted: I'll plan your trips with unpaid time off, so the paycheques that pay for "
+                              "your days away are cut. Say \"my vacation is paid\" to change it." if said["unpaid"] else
+                              "Noted: I'll plan your trips with paid time off. Say \"my vacation is not paid\" to change it."),
+                    "intent": "vacation"}
     if _is_trip_plan(q) and (said.get("destination") or said.get("start")):
         pieces = [q]                                       # a new trip
-    elif first is not None and TRIP_FOLLOW.search(q) and said:
-        pieces = [asked[first]] + [a for a in asked[first + 1:] if TRIP_FOLLOW.search(a)] + [q]
+    elif first is not None and said and (TRIP_FOLLOW.search(q) or _asked_about_trip(history)):
+        pieces = [asked[first]] + [a for a in asked[first + 1:] if TRIP_FOLLOW.search(a) or _just_dates(trip, a, today)] + [q]
     elif _is_trip_plan(q) and first is None and not said:
         pieces = [q]                                       # "plan my vacation": ask where and when
     else:
@@ -768,7 +798,8 @@ def vacation(user, q, history, today):
         ticket = ticket / people
     p = trip.plan(user, want["destination"], want["start"], want.get("end"), travellers=people, ticket=ticket,
                   daily=want.get("daily"), daily_currency=want.get("daily_currency"), today=today,
-                  skip=want.get("skip"))
+                  skip=want.get("skip"),
+                  unpaid=bool(want["unpaid"] if want.get("unpaid") is not None else trip.unpaid_default(user)))
     if not p["ok"]:
         return {"reply": p["message"], "intent": "vacation"}
     return {"reply": trip.summary(p), "intent": "vacation", "charts": [trip.chart(p)]}

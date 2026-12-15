@@ -170,3 +170,93 @@ class LeaveOutTests(TestCase):
     def test_unclear_follow_ups_go_to_the_ai(self, _fetch):
         self.assertIsNone(answer(self.user, "no no. Only for the vacation plan, not in the real planner",
                                  today=TODAY, history=self.history))
+
+
+@mock.patch("financial_planner.fx._fetch")
+class ConversationAndUnpaidTests(TestCase):
+    def setUp(self):
+        from financial_planner.models import EmergencyFund
+        self.user = get_user_model().objects.create_user(email="up@example.test", username="up", password="x-Test-12345")
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=Decimal("1400"), due_day=15, category="income",
+                                     frequency="biweekly", anchor_date=date(2026, 12, 18))
+        RecurringItem.objects.create(user=self.user, label="Rent", amount=Decimal("1500"), due_day=1, category="fixed_expense")
+        EmergencyFund.objects.create(user=self.user, target_amount=Decimal("5000"), current_balance=Decimal("4000"))
+        ExchangeRate.objects.create(code="INR", per_cad=Decimal("61.5"))
+
+    def test_a_date_answer_continues_the_trip_and_is_never_an_expense(self, _fetch):
+        from expenses.models import Expense
+        first = "how many days can i afford to go for a vacation to india. note that my vacation is not paid"
+        r = answer(self.user, first, today=TODAY)
+        self.assertIn("Which dates", r["reply"])
+        history = [{"role": "user", "content": first}, {"role": "assistant", "content": r["reply"]}]
+        r = answer(self.user, "july 29", today=TODAY, history=history)
+        self.assertEqual(r["intent"], "vacation")
+        p = r["charts"][0]["plan"]
+        self.assertEqual(p["start"], "2027-07-29")
+        self.assertTrue(p["pay"]["unpaid"])
+        self.assertIn("suggested_days", p)
+        self.assertFalse(Expense.objects.filter(user=self.user).exists())
+        self.assertIsNone(answer(self.user, "july 29", today=TODAY))          # no trip: a date alone does nothing
+
+    def test_unpaid_time_off_cuts_the_paycheques(self, _fetch):
+        paid = plan(self.user, "India", date(2027, 3, 3), date(2027, 3, 31), today=TODAY)
+        unpaid = plan(self.user, "India", date(2027, 3, 3), date(2027, 3, 31), today=TODAY, unpaid=True)
+        self.assertEqual(paid["pay"]["lost"], "0.00")
+        self.assertGreater(Decimal(unpaid["pay"]["lost"]), 0)
+        got = lambda p: Decimal(p["home"]["pay_total"]) + Decimal(p["back"]["pay_total"])
+        self.assertEqual(got(paid) - got(unpaid), Decimal(unpaid["pay"]["lost"]))
+        self.assertGreaterEqual(Decimal(unpaid["ready_total"]), Decimal(paid["ready_total"]))
+        from financial_planner.vacation import afford_days
+        self.assertEqual(afford_days(Decimal("1100"), Decimal("0"), Decimal("50"), Decimal("45")), 11)  # 1100 / (55 + 45)
+
+
+@mock.patch("financial_planner.fx._fetch")
+class FundDepositsTests(TestCase):
+    def test_deposits_into_the_fund_accounts_are_not_bills(self, _fetch):
+        from financial_planner.models import EmergencyFund, Investment
+        user = get_user_model().objects.create_user(email="fd@example.test", username="fd", password="x-Test-12345")
+        RecurringItem.objects.create(user=user, label="Phone", amount=Decimal("60"), due_day=20, category="fixed_expense")
+        item = RecurringItem.objects.create(user=user, label="CIBC Savings", amount=Decimal("100"), due_day=10,
+                                            category="fixed_expense")
+        Investment.objects.create(user=user, kind="rd", name="CIBC Savings", currency="CAD", start_date=date(2026, 1, 10),
+                                  payment=Decimal("100"), payment_frequency="monthly", rate=Decimal("0"),
+                                  in_emergency_fund=True, recurring_item=item)
+        EmergencyFund.objects.create(user=user, target_amount=Decimal("5000"))
+        p = plan(user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY)
+        self.assertEqual([b["label"] for b in p["home"]["bills"]], ["Phone"])
+        self.assertEqual([b["label"] for b in p["home"]["to_fund"]], ["CIBC Savings"])
+        self.assertEqual(p["home"]["short"], "160.00")          # no pay: the phone and the deposit both leave chequing
+        self.assertTrue(any("Pausing those deposits" in t for t in p["suggestions"]))
+
+
+@mock.patch("financial_planner.fx._fetch")
+class RememberUnpaidTests(TestCase):
+    def setUp(self):
+        ExchangeRate.objects.create(code="INR", per_cad=Decimal("61.5"))
+
+    def test_saying_it_once_applies_to_every_trip(self, _fetch):
+        from .models import Memory
+        user = get_user_model().objects.create_user(email="ru@example.test", username="ru", password="x-Test-12345")
+        RecurringItem.objects.create(user=user, label="Pay", amount=Decimal("1400"), due_day=15, category="income",
+                                     frequency="biweekly", anchor_date=date(2026, 12, 18))
+        r = answer(user, "my vacation is not paid", today=TODAY)
+        self.assertIn("unpaid time off", r["reply"])
+        self.assertTrue(Memory.objects.filter(user=user, text="My vacation time off is unpaid.").exists())
+        r = answer(user, "plan my vacation to India from Mar 3 to Mar 24", today=TODAY)
+        self.assertTrue(r["charts"][0]["plan"]["pay"]["unpaid"])
+        from .tools import plan_vacation
+        self.assertTrue(plan_vacation(user, "India", "2027-03-03", "2027-03-24")["pay"]["unpaid"])
+        answer(user, "my vacation is paid", today=TODAY)
+        self.assertEqual(Memory.objects.filter(user=user).count(), 1)
+        r = answer(user, "plan my vacation to India from Mar 3 to Mar 24", today=TODAY)
+        self.assertFalse(r["charts"][0]["plan"]["pay"]["unpaid"])
+
+    def test_said_after_a_plan_redoes_it_unpaid(self, _fetch):
+        user = get_user_model().objects.create_user(email="ru2@example.test", username="ru2", password="x-Test-12345")
+        RecurringItem.objects.create(user=user, label="Pay", amount=Decimal("1400"), due_day=15, category="income",
+                                     frequency="biweekly", anchor_date=date(2026, 12, 18))
+        history = [{"role": "user", "content": "plan my vacation to India from Mar 3 to Mar 24"},
+                   {"role": "assistant", "content": "…"}]
+        r = answer(user, "my vacation is not paid", today=TODAY, history=history)
+        self.assertTrue(r["charts"][0]["plan"]["pay"]["unpaid"])
+        self.assertGreater(Decimal(r["charts"][0]["plan"]["pay"]["lost"]), 0)
