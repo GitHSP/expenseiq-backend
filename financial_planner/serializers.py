@@ -211,16 +211,46 @@ class InvestmentSerializer(serializers.ModelSerializer):
             'months', 'chit_value', 'prized', 'prized_date', 'prize_amount',
             'deposit_where', 'deposit_amount', 'deposit_rate', 'deposit_start',
             'compounding', 'interest_payout', 'is_active', 'in_emergency_fund', 'notes', 'payments', 'summary',
-            'account_type', 'contribution_room', 'room_as_of',
+            'account_type', 'contribution_room', 'room_as_of', 'holdings',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
     def get_summary(self, obj):
         s = summarize(obj)
+        if obj.kind == "portfolio" and obj.holdings:
+            from .funds import holdings_figures
+            s["holdings"] = holdings_figures(obj.holdings, s.get("value_now"))
         if obj.kind == "insurance" and obj.plan:
             s["plan"] = build_plan(obj)
         return s
+
+    def validate_holdings(self, value):
+        from .funds import SYMBOL_RE, FundPrices
+        if not isinstance(value, list) or len(value) > 30:
+            raise serializers.ValidationError("Up to 30 holdings.")
+        out, seen = [], set()
+        for h in value:
+            symbol = str((h or {}).get("symbol", "")).strip().upper()
+            if not symbol:
+                continue
+            if not SYMBOL_RE.match(symbol):
+                raise serializers.ValidationError(f"{symbol[:20]} isn't a symbol like XBB.TRT.")
+            if symbol in seen:
+                raise serializers.ValidationError(f"{symbol} is in the list twice.")
+            try:
+                target = float(h.get("target") or 0)
+            except (TypeError, ValueError):
+                raise serializers.ValidationError(f"{symbol}'s target is a % like 17.")
+            if not 0 <= target <= 100:
+                raise serializers.ValidationError(f"{symbol}'s target is between 0 and 100%.")
+            seen.add(symbol)
+            out.append({"symbol": symbol, "target": round(target, 2)})
+        if sum(h["target"] for h in out) > 100.5:
+            raise serializers.ValidationError("The targets add up to more than 100%.")
+        for h in out:
+            FundPrices.objects.get_or_create(symbol=h["symbol"])     # so the price job fetches it
+        return out
 
     def validate_plan(self, value):
         import json

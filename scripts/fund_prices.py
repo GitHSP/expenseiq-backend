@@ -41,6 +41,13 @@ class Budget:
         return _http(f"{AV}?{urllib.parse.urlencode({**params, 'apikey': key})}")
 
 
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _limited(d):
     text = f"{d.get('Information', '')} {d.get('Note', '')}".lower()
     return "rate limit" in text or "per day" in text or "frequency" in text
@@ -52,7 +59,11 @@ def fetch(budget, key, symbol, need_name):
     d = budget.av(key, function="TIME_SERIES_WEEKLY_ADJUSTED", symbol=symbol)
     series = d.get("Weekly Adjusted Time Series")
     if series:
-        out.update(adjusted=True, weekly={k: v.get("5. adjusted close") for k, v in series.items()})
+        out.update(adjusted=True, weekly={k: v.get("5. adjusted close") for k, v in series.items()},
+                   # Payouts (for the yield) and the latest close before adjusting.
+                   dividends={k: v.get("7. dividend amount") for k, v in series.items()
+                              if _num(v.get("7. dividend amount")) > 0},
+                   last_close=_num(series[max(series)].get("4. close")))
     elif _limited(d):
         return None, True
     else:

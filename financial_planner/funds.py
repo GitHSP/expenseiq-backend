@@ -52,6 +52,8 @@ class FundPrices(models.Model):
     currency = models.CharField(max_length=3, blank=True, default="")
     weekly = models.JSONField(default=dict)                  # {"2026-12-11": 43.37, ...}
     adjusted = models.BooleanField(default=False)            # dividends included in the closes
+    dividends = models.JSONField(default=dict, blank=True)   # {"2026-11-28": 0.18, ...} payouts per unit
+    last_close = models.FloatField(null=True, blank=True)    # the latest close, not adjusted
     fetched_at = models.DateTimeField(null=True, blank=True)
     error = models.CharField(max_length=200, blank=True, default="")
 
@@ -95,6 +97,55 @@ def figures(prices):
                 "worst_drop_date": worst_at.isoformat() if worst_at else None,
                 "years_measured": round((last_date - window[0][0]).days / 365.25, 1),
                 "risk": "low" if swings < LOW else "high" if swings > HIGH else "medium"})
+    out.update(payout_yield(prices, last_date))
+    return out
+
+
+def payout_yield(prices, last_date):
+    """What the fund paid out over the last year as % of its price, and for a monthly
+    payer (a savings ETF) the latest payout as a yearly rate: close to its current rate."""
+    price = prices.last_close or None
+    divs = sorted((date.fromisoformat(k), float(v)) for k, v in (prices.dividends or {}).items() if float(v) > 0)
+    year = [d for d in divs if d[0] > last_date - timedelta(days=365)]
+    if not price or not year:
+        return {"yield_12m": None, "yield_recent": None}
+    out = {"yield_12m": round(sum(v for _, v in year) / price * 100, 2), "yield_recent": None}
+    if len(year) >= 10:                                       # pays monthly
+        out["yield_recent"] = round(year[-1][1] * 12 / price * 100, 2)
+    return out
+
+
+def holdings_figures(holdings, value_now=None):
+    """An investment account's holdings ([{symbol, target}]) with each fund's figures,
+    the dollars in each at its target % of the value, and the target-weighted averages."""
+    holdings = [h for h in (holdings or []) if h.get("symbol")]
+    prices = {p.symbol: p for p in FundPrices.objects.filter(symbol__in=[h["symbol"] for h in holdings])}
+    rows, weighted = [], {"return_1y": [0.0, 0.0], "yield": [0.0, 0.0], "swings": [0.0, 0.0]}
+    for h in holdings:
+        p = prices.get(h["symbol"])
+        fig = figures(p) if p else None
+        target = float(h.get("target") or 0)
+        rows.append({"symbol": h["symbol"], "target": target, "name": p.name if p else "",
+                     "amount": round(float(value_now) * target / 100, 2) if value_now is not None else None,
+                     "fetched_at": p.fetched_at.isoformat() if p and p.fetched_at else None,
+                     "error": p.error if p else "", "figures": fig})
+        if fig:
+            for key, v in (("return_1y", fig.get("return_1y")), ("swings", fig.get("swings")),
+                           ("yield", fig.get("yield_recent") if fig.get("yield_recent") is not None else fig.get("yield_12m"))):
+                if v is not None:
+                    weighted[key][0] += v * target
+                    weighted[key][1] += target
+    avg = {k: round(s / w, 2) if w else None for k, (s, w) in weighted.items()}
+    return {"rows": rows, "total_target": round(sum(r["target"] for r in rows), 1), "average": avg,
+            "note": "Past prices only, not investment advice."}
+
+
+def held_symbols():
+    """Symbols in active investment accounts' holdings: the price job fetches these too."""
+    from .models import Investment
+    out = set()
+    for hs in Investment.objects.filter(kind="portfolio", is_active=True).values_list("holdings", flat=True):
+        out.update(h.get("symbol") for h in hs or [] if h.get("symbol"))
     return out
 
 
@@ -162,6 +213,21 @@ class FundDetailView(APIView):
         return Response(watchlist(request.user))
 
 
+def _is_date(k):
+    try:
+        date.fromisoformat(k)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _float(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _fee(value):
     """None (not given), a Decimal 0-10, or False (not a fee)."""
     if value in (None, ""):
@@ -185,7 +251,7 @@ class FundFeedView(APIView):
         from .deploy_views import _allowed
         if not _allowed(request):
             return Response(status=status.HTTP_404_NOT_FOUND)
-        watched = set(WatchFund.objects.values_list("symbol", flat=True))
+        watched = set(WatchFund.objects.values_list("symbol", flat=True)) | held_symbols()
         now = timezone.now()
         due = [p for p in FundPrices.objects.filter(symbol__in=watched)
                if p.fetched_at is None or now - p.fetched_at >= DUE_AFTER]
@@ -212,6 +278,10 @@ class FundFeedView(APIView):
                 continue
         if clean:
             p.weekly, p.adjusted, p.error = clean, bool(request.data.get("adjusted")), ""
+            divs = request.data.get("dividends") or {}
+            p.dividends = {k: round(float(v), 6) for k, v in (divs.items() if isinstance(divs, dict) else [])
+                           if _is_date(k) and _float(v) > 0}
+            p.last_close = _float(request.data.get("last_close")) or None
         elif error:
             p.error = error
         for field in ("name", "currency"):

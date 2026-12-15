@@ -366,6 +366,8 @@ class Investment(models.Model):
     account_type      = models.CharField(max_length=16, choices=ACCOUNT_TYPE_CHOICES, blank=True, default="")
     contribution_room = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
     room_as_of        = models.DateField(null=True, blank=True)
+    # What it holds and each one's target %: [{"symbol": "XBB.TRT", "target": 16}, ...]
+    holdings          = models.JSONField(default=list, blank=True)
     notes      = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

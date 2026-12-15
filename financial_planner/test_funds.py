@@ -133,3 +133,73 @@ class SuggestListingTests(TestCase):
             job.main()
         self.assertIn("Did you mean ABC.TRT (Toronto)?", sent[0]["error"])
         self.assertNotIn("ABCD", sent[0]["error"])
+
+
+@override_settings(DEPLOY_KEY=KEY)
+class HoldingsTests(TestCase):
+    """An investment account's holdings: their prices come in with the job, and the
+    account shows each one's figures, payout yield and share of the value."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="h@example.com", email="h@example.com", password="pw-12345678")
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def test_holdings_are_fetched_and_shown_with_their_yield(self):
+        from decimal import Decimal
+        res = self.api.post("/api/fp/investments/", {
+            "kind": "portfolio", "name": "Test account", "currency": "CAD", "start_date": "2026-01-02",
+            "payment": "60", "payment_frequency": "biweekly", "account_type": "tfsa",
+            "current_value": "1000", "current_value_date": "2026-12-11", "recurring_item": None,
+            "holdings": [{"symbol": "sav.trt", "target": 60}, {"symbol": "BND.TRT", "target": 40}]}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["holdings"][0]["symbol"], "SAV.TRT")
+
+        # The price job is asked for both, with no screener entry needed.
+        due = self.api.get("/api/fp/funds/feed/", HTTP_X_DEPLOY_KEY=KEY).data["due"]
+        self.assertEqual({d["symbol"] for d in due}, {"SAV.TRT", "BND.TRT"})
+
+        # A savings ETF at $50 paying $0.125 a month: 3% a year.
+        divs = {(date(2026, 12, 11) - timedelta(days=30 * i)).isoformat(): 0.125 for i in range(12)}
+        self.api.post("/api/fp/funds/feed/", {"symbol": "SAV.TRT", "weekly": weekly([50 + i * 0.03 for i in range(60)]),
+                                              "adjusted": True, "dividends": divs, "last_close": 50},
+                      format="json", HTTP_X_DEPLOY_KEY=KEY)
+        inv = self.api.get(f"/api/fp/investments/{res.data['id']}/").data
+        rows = {r["symbol"]: r for r in inv["summary"]["holdings"]["rows"]}
+        self.assertEqual(rows["SAV.TRT"]["amount"], 600.0)                  # 60% of the $1,000 balance
+        self.assertEqual(rows["SAV.TRT"]["figures"]["yield_recent"], 3.0)
+        self.assertEqual(rows["SAV.TRT"]["figures"]["yield_12m"], 3.0)
+        self.assertIsNone(rows["BND.TRT"]["figures"])                       # no prices yet
+        self.assertEqual(inv["summary"]["holdings"]["average"]["yield"], 3.0)
+        self.assertEqual(inv["summary"]["holdings"]["total_target"], 100.0)
+
+    def test_bad_holdings_are_refused(self):
+        base = {"kind": "portfolio", "name": "X", "currency": "CAD", "start_date": "2026-01-02", "payment": "60"}
+        for holdings in ([{"symbol": "A", "target": 70}, {"symbol": "B", "target": 40}],
+                         [{"symbol": "A", "target": 10}, {"symbol": "a", "target": 10}],
+                         [{"symbol": "bad sym!", "target": 10}]):
+            res = self.api.post("/api/fp/investments/", {**base, "holdings": holdings}, format="json")
+            self.assertEqual(res.status_code, 400, holdings)
+
+    def test_the_job_sends_payouts(self):
+        import contextlib
+        import io
+        import scripts.fund_prices as job
+        sent = []
+
+        def fake_http(url, data=None, headers=None):
+            if "alphavantage" in url:
+                return {"Weekly Adjusted Time Series": {
+                    "2026-12-11": {"4. close": "50.01", "5. adjusted close": "50.01", "7. dividend amount": "0.0000"},
+                    "2026-12-04": {"4. close": "50.00", "5. adjusted close": "49.90", "7. dividend amount": "0.1250"}}}
+            if data is None:
+                return {"due": [{"symbol": "SAV.TRT", "need_name": False}]}
+            sent.append(data)
+            return {"ok": True}
+
+        with mock.patch.object(job, "_http", fake_http), mock.patch.object(job.time, "sleep"), \
+                mock.patch.dict("os.environ", {"ALPHAVANTAGE_KEY": "x", "DEPLOY_KEY": KEY}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            job.main()
+        self.assertEqual(sent[0]["dividends"], {"2026-12-04": "0.1250"})
+        self.assertEqual(sent[0]["last_close"], 50.01)
