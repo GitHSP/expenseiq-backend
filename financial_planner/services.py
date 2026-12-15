@@ -342,8 +342,13 @@ def _desired_items(user, year=None, month=None, balances=None):
     # payday until the fund is full; then it's part of what's left over, as before.
     if fund and year and month:
         room = max(fund.target_amount - fund.current_balance, Decimal("0.00"))
+        # Never more than the month has left after its payments: in a 3-paycheque month
+        # the every-2-weeks payments come a third time too, and the bonus pays for those first.
+        left = (sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
+                - sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00")))
         for day, amount in extra_paycheques(user, desired, main_only=True):
-            put = min(amount, room)
+            put = min(amount, room, max(left, Decimal("0.00")))
+            left -= put
             if put <= 0:
                 break
             room -= put

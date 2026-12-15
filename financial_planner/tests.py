@@ -350,6 +350,7 @@ class RecurringFrequencyTests(TestCase):
 
     def test_bonus_paycheque_goes_to_the_emergency_fund(self):
         from financial_planner.models import EmergencyFund
+        from datetime import date
         from financial_planner.services import get_or_create_month_plan, toggle_checklist_item
         self.add(label="Job pay", amount="1200", frequency="biweekly", anchor_date="2026-10-02")
         fund = EmergencyFund.objects.create(user=self.user, current_balance=300, target_amount=1000,
@@ -371,6 +372,24 @@ class RecurringFrequencyTests(TestCase):
         fund.refresh_from_db()
         self.assertEqual(fund.current_balance, Decimal("1000.00"))
         self.assertEqual(plan_for(10).checklist_items.filter(label__startswith="Emergency fund — bonus").count(), 1)
+
+        # The bonus pays the month's third every-2-weeks payments first: only what's left goes in.
+        from financial_planner.models import RecurringItem
+        rent = RecurringItem.objects.create(user=self.user, label="Rent", amount=Decimal("2000"),
+                                            category="fixed_expense", due_day=1)
+        deposit = RecurringItem.objects.create(user=self.user, label="Savings deposit", amount=Decimal("220"),
+                                               category="transfer", frequency="biweekly", anchor_date=date(2026, 10, 2))
+        fund.current_balance = Decimal("300")
+        fund.save()
+        from financial_planner.services import _desired_items
+        d = dict(_desired_items(self.user, 2027, 4)[0])          # paydays Apr 2, 16, 30: 3 × 1,200 = 3,600 in
+        self.assertEqual(d[("bonus_pay", 30)]["amount"], Decimal("700.00"))     # room still 700 (fund at 300)
+        rent.amount = Decimal("2500")                              # 3,600 − 2,500 − 3 × 220 = 440 left
+        rent.save()
+        d = dict(_desired_items(self.user, 2027, 4)[0])
+        self.assertEqual(d[("bonus_pay", 30)]["amount"], Decimal("440.00"))
+        rent.delete()
+        deposit.delete()
 
         # A small side income's third payment isn't the bonus paycheque: only the main pay's is.
         self.add(label="Side gig", amount="150", frequency="biweekly", anchor_date="2026-12-02")    # Dec 2, 16, 30
