@@ -990,8 +990,9 @@ def plan_vacation(user, destination, start, end, travellers=1, ticket_per_person
                   daily=daily_budget, daily_currency=daily_currency)
     if not p["ok"]:
         return p
-    return {**p, "plan_text": trip.reply(p), "chart": trip.chart(p),
-            "message": "The cost chart is shown under your reply."}
+    return {**p, "summary": trip.summary(p), "plan_text": trip.reply(p), "chart": trip.chart(p),
+            "message": "The full plan (costs, bills at home, funding, citizenship, suggestions) is shown as a card "
+                       "under your reply. Reply with the summary only; don't repeat the card's details."}
 
 
 def show_chart(user, kind, month=None, months=None, days=None, **kwargs):

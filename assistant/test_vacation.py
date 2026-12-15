@@ -81,14 +81,17 @@ class VacationPlanTests(TestCase):
     def test_aurora_answers_and_follow_ups(self, _fetch):
         r = answer(self.user, "plan my vacation to India from Mar 3 to Mar 24", today=TODAY)
         self.assertEqual(r["intent"], "vacation")
-        self.assertIn("Trip to India", r["reply"])
+        self.assertIn("India, Mar 3 – Mar 24, 2027", r["reply"])
+        self.assertEqual(r["charts"][0]["plan"]["destination"], "India")
         self.assertEqual(r["charts"][0]["headline"]["label"], "Trip cost")
         history = [{"role": "user", "content": "plan my vacation to India from Mar 3 to Mar 24"},
                    {"role": "assistant", "content": "…"}]
         r = answer(self.user, "ticket is $1450", today=TODAY, history=history)
-        self.assertIn("Tickets: $1,450 (your quote)", r["reply"])
+        self.assertEqual(r["charts"][0]["plan"]["tickets"]["source"], "yours")
+        self.assertEqual(r["charts"][0]["plan"]["tickets"]["total"], "1450.00")
         r = answer(self.user, "me and my wife, fares 3000 total", today=TODAY, history=history)
-        self.assertIn("Tickets: $3,000 ($1,500 each", r["reply"])
+        self.assertEqual(r["charts"][0]["plan"]["tickets"]["per_person"], "1500.00")
+        self.assertEqual(r["charts"][0]["plan"]["travellers"], 2)
         self.assertIn("Which dates", answer(self.user, "plan my vacation to India", today=TODAY)["reply"])
         # Without a trip being planned, these aren't about a vacation.
         self.assertNotEqual((answer(self.user, "how much did I spend on travel", today=TODAY) or {}).get("intent"), "vacation")
@@ -98,5 +101,6 @@ class VacationPlanTests(TestCase):
         r = plan_vacation(self.user, "India", "2027-03-03", "2027-03-24")
         self.assertTrue(r["ok"])
         self.assertIn("Trip to India", r["plan_text"])
+        self.assertIn("for the trip", r["summary"])
         self.assertEqual(r["chart"]["kind"], "vacation")
         self.assertFalse(plan_vacation(self.user, "India", "soon", "later")["ok"])

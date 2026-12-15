@@ -765,7 +765,7 @@ def vacation(user, q, history, today):
                   daily=want.get("daily"), daily_currency=want.get("daily_currency"), today=today)
     if not p["ok"]:
         return {"reply": p["message"], "intent": "vacation"}
-    return {"reply": trip.reply(p), "intent": "vacation", "charts": [trip.chart(p)]}
+    return {"reply": trip.summary(p), "intent": "vacation", "charts": [trip.chart(p)]}
 
 
 def help_text(user, q, today):

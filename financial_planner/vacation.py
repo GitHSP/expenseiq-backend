@@ -221,17 +221,46 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
 
 
 def chart(p):
-    """The cost breakdown, for the chat."""
+    """The plan as a card for the chat (frontend VacationPlan): the whole plan, plus
+    the cost rows and headline the chart card uses."""
     rows = [{"label": "Tickets", "amount": float(p["tickets"]["total"])},
             {"label": f"Spending in {p['destination'].replace('the ', '')}", "amount": float(p["spending"]["cad"])},
             {"label": "Extras (10%)", "amount": float(p["extras"])}]
-    if Decimal(p["home"]["bills_total"]):
-        rows.append({"label": "Bills at home", "amount": float(p["home"]["bills_total"])})
-    return {"kind": "vacation", "type": "hbar", "title": f"Trip to {p['destination']}", "x": "label",
+    return {"kind": "vacation", "type": "plan", "title": f"Trip to {p['destination']}", "x": "label",
             "series": [{"key": "amount", "name": "Cost"}], "data": rows, "unit": "$",
             "headline": {"label": "Trip cost", "value": float(p["trip_total"]),
                          "sub": f"{p['days']} days · {p['travellers']} {'person' if p['travellers'] == 1 else 'people'}"},
-            "note": "Bills at home are paid from your paycheques as usual; they're shown so you can see the whole picture."}
+            "plan": p}
+
+
+def summary(p):
+    """A short reply to go with the plan card."""
+    f, h = p["funding"], p["home"]
+    people = f"{p['travellers']} {'person' if p['travellers'] == 1 else 'people'}"
+    end = date.fromisoformat(p["end"])
+    out = [f"**{p['destination'][0].upper() + p['destination'][1:]}, {_d(p['start'])} – {_d(p['end'])}, {end.year}** "
+           f"({p['days']} days, {people}): about **{cad(p['trip_total'])}** for the trip."]
+    if f:
+        if Decimal(f["short"]):
+            out.append(f"Your emergency fund accounts should hold {cad(f['at_leave'])} by {_d(p['start'])}, so you're "
+                       f"**{cad(f['short'])} short**" + (f": about **{cad(f['per_paycheque'])}** more from each of your "
+                       f"{f['paycheques']} paycheques before you leave covers it." if f["per_paycheque"] else "."))
+        else:
+            out.append(f"Your emergency fund accounts should hold {cad(f['at_leave'])} by {_d(p['start'])}: enough, "
+                       f"with {cad(f['after_trip'])} left in the fund after the trip.")
+    if Decimal(h["short"]):
+        out.append(f"Bills in Canada while you're away come to {cad(h['bills_total'])}; keep **{cad(h['short'])}** "
+                   "in chequing to cover them.")
+    elif h["bills"]:
+        out.append("Your paycheques cover the bills due while you're away.")
+    hints = []
+    if p["tickets"]["source"] == "estimate":
+        hints.append('"ticket is $1,450"')
+    if p["spending"]["source"] == "estimate":
+        hints.append('"budget ₹2000 a day"' if p["spending"]["currency"] == "INR" else '"budget $150 a day"')
+    if hints:
+        out.append(f"The fare and daily costs are estimates; say {' or '.join(hints)} to use your own.")
+    return " ".join(out[:1]) + ("\n\n" + " ".join(out[1:]) if len(out) > 1 else "")
 
 
 def _d(d):
