@@ -343,3 +343,65 @@ class ChatDatesAndUndoTests(TestCase):
         self.ask("undo")                                        # then the payment
         self.visa.refresh_from_db()
         self.assertEqual(self.visa.current_balance, Decimal("1000"))
+
+
+class ChartTests(TestCase):
+    """Charts come from the app's own figures, in chart requests and with quick answers."""
+
+    def setUp(self):
+        from financial_planner.models import EmergencyFund, Investment
+        self.user = get_user_model().objects.create_user(email="ch@example.test", username="ch", password="x-Test-12345")
+        self.today = date(2026, 3, 10)
+        Debt.objects.create(user=self.user, name="Card", current_balance=Decimal("1000"), credit_limit=Decimal("2000"),
+                            annual_interest_rate=Decimal("24"), minimum_payment=Decimal("100"), due_day=12)
+        Debt.objects.create(user=self.user, name="Loan", debt_type="loan", current_balance=Decimal("500"),
+                            annual_interest_rate=Decimal("8"), minimum_payment=Decimal("50"), due_day=20)
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=Decimal("3000"), due_day=1, category="income")
+        RecurringItem.objects.create(user=self.user, label="Rent", amount=Decimal("1500"), due_day=1, category="fixed_expense")
+        for title, amount, d, cat in (("Groceries", "80", date(2026, 3, 9), "Household"),
+                                      ("Dinner", "40", date(2026, 3, 8), "Food & Dining"),
+                                      ("Feb shop", "300", date(2026, 2, 5), "Household")):
+            Expense.objects.create(user=self.user, title=title, amount=Decimal(amount), category=cat, date=d)
+        EmergencyFund.objects.create(user=self.user, target_amount=Decimal("500"))
+        Investment.objects.create(user=self.user, kind="rd", name="Saver", currency="CAD", start_date=date(2026, 3, 6),
+                                  payment=Decimal("100"), payment_frequency="biweekly", rate=Decimal("0"),
+                                  in_emergency_fund=True)
+
+    def ask(self, q):
+        return answer(self.user, q, today=self.today)
+
+    def test_every_kind_builds_from_the_apps_figures(self):
+        from .charts import KINDS, build_chart
+        for kind in KINDS:
+            c = build_chart(self.user, kind, today=self.today)
+            if kind == "net_worth":
+                continue                                  # needs months of history
+            self.assertIsNotNone(c, kind)
+            self.assertTrue(c["data"], kind)
+            self.assertIn(c["type"], ("bar", "hbar", "line"), kind)
+        cats = build_chart(self.user, "spending_by_category", today=self.today)
+        self.assertEqual(cats["data"][0], {"label": "Household", "spent": 80.0})
+        owed = build_chart(self.user, "debts", today=self.today)["data"]
+        self.assertEqual([r["label"] for r in owed], ["Card", "Loan"])
+        fund = build_chart(self.user, "emergency_fund", today=self.today)
+        self.assertEqual(fund["data"][-1]["balance"], 500.0)      # reaches the target
+        self.assertIsNone(build_chart(self.user, "nonsense", today=self.today))
+
+    def test_chart_requests_and_charts_with_answers(self):
+        r = self.ask("chart my spending by month")
+        self.assertEqual(r["intent"], "chart")
+        self.assertEqual(r["charts"][0]["kind"], "spending_by_month")
+        self.assertEqual(self.ask("graph my card usage")["charts"][0]["kind"], "card_usage")
+        self.assertEqual(self.ask("show me a chart of my debt payoff")["charts"][0]["kind"], "debt_payoff")
+        self.assertEqual(self.ask("chart my spending by category last month")["charts"][0]["data"][0]["label"], "Household")
+        self.assertIn("I can draw these", self.ask("draw me a chart")["reply"])
+        self.assertEqual(self.ask("How much do I owe?")["charts"][0]["kind"], "debts")
+        self.assertEqual(self.ask("When is my emergency fund full?")["charts"][0]["kind"], "emergency_fund")
+        self.assertNotIn("charts", self.ask("how much did I spend on coffee this month") or {})
+
+    def test_the_show_chart_tool(self):
+        from .tools import show_chart
+        r = show_chart(self.user, "debts")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["chart"]["kind"], "debts")
+        self.assertFalse(show_chart(self.user, "pie_of_dreams")["ok"])

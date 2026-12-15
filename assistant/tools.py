@@ -976,6 +976,20 @@ def _investment_brief(inv):
     return out
 
 
+def show_chart(user, kind, month=None, months=None, days=None, **kwargs):
+    """Draw one of the app's charts under the reply (assistant/charts.py builds it from
+    the app's own figures). The data comes back too, so the reply can describe it."""
+    from .charts import KINDS, build_chart
+    if kind not in KINDS:
+        return {"ok": False, "message": f"Unknown chart '{kind}'. Charts: {', '.join(KINDS)}."}
+    params = {k: v for k, v in (("month", month), ("months", months), ("days", days)) if v}
+    chart = build_chart(user, kind, **params)
+    if chart is None:
+        return {"ok": False, "message": "There isn't enough data for that chart yet."}
+    return {"ok": True, "chart": chart, "message": "The chart is shown under your reply. Describe what it shows in a line "
+                                                   "or two using its numbers; don't repeat the whole table."}
+
+
 def get_emergency_fund(user, **kwargs):
     """The emergency fund as the Planner shows it: balance, target, what makes it up,
     the monthly amount and the date it's full by the plan's real deposit dates."""
@@ -1775,6 +1789,7 @@ TOOL_HANDLERS = {
     "get_exchange_rates": get_exchange_rates,
     "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
     "get_debt_outlook": get_debt_outlook, "get_net_worth": get_net_worth, "get_savings_overview": get_savings_overview,
+    "show_chart": show_chart,
     "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
@@ -2093,6 +2108,23 @@ TOOL_SCHEMAS = [
         "input_schema": {"type": "object", "properties": {
             "name": {"type": "string", "description": "Debt name or part of it; leave out for all active debts."},
             "months": {"type": "integer", "description": "How far back, default 12."}}},
+    },
+    {
+        "name": "show_chart",
+        "description": ("Draw a chart under the reply, built from the app's own figures. Use it when the user asks for "
+                        "a chart, graph or trend, or when a picture makes the answer clearer (a trend over months, a "
+                        "payoff path, spending by category). Kinds: spending_by_month (statements, `months` back, "
+                        "default 6), spending_by_category (`month` YYYY-MM or 'last'), debts (owed per debt now), "
+                        "debt_payoff (total debt until debt-free by the Planner), card_usage (card plan usage % and "
+                        "targets), cash_flow (bank balance day by day, `days` ahead, default 60), emergency_fund (fund "
+                        "growing to its target), net_worth (by month). At most 2 charts per reply."),
+        "input_schema": {"type": "object", "properties": {
+            "kind": {"type": "string", "enum": ["spending_by_month", "spending_by_category", "debts", "debt_payoff",
+                                                "card_usage", "cash_flow", "emergency_fund", "net_worth"]},
+            "month": {"type": "string", "description": "spending_by_category: YYYY-MM, or 'last' for last month."},
+            "months": {"type": "integer", "description": "spending_by_month: how many months back (2-12)."},
+            "days": {"type": "integer", "description": "cash_flow: days ahead (14-180)."}},
+            "required": ["kind"]},
     },
     {
         "name": "get_emergency_fund",

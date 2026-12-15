@@ -812,11 +812,16 @@ def _fund_forecast(user, today, years):
     adds.sort(key=lambda a: a[0])
     balance, need = Decimal(fund.current_balance), Decimal(fund.target_amount)
     n, bonus = 0, Decimal("0.00")
+    path = [{"date": today.isoformat(), "balance": str(_money(balance))}]
     for d, amount, is_bonus in adds:
         balance += amount
         n += 1
         bonus += amount if is_bonus else 0
+        if path[-1]["date"] == d.isoformat():
+            path[-1]["balance"] = str(_money(balance))
+        else:
+            path.append({"date": d.isoformat(), "balance": str(_money(balance))})
         if balance >= need:
             return {"date": d.isoformat(), "months": months_between(today, d) + (1 if d.day > today.day else 0),
-                    "deposits": n, "bonus": str(_money(bonus))}
+                    "deposits": n, "bonus": str(_money(bonus)), "path": path}
     return None

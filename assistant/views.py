@@ -67,6 +67,7 @@ Guidelines:
 - Savings ("how much am I saving", "when does my RD mature", "what does my chit pay"): call get_savings_overview.
 - Emergency fund ("when will my emergency fund be full?", "how much is in it?"): call get_emergency_fund and give the forecast date from it, never months worked out from the monthly average. The bonus (third) paycheque in a 3-paycheque month goes to the fund in the Planner, after that month's own payments.
 - Investing ("how much can I invest?", "how's my TFSA doing?", "what's the yield on my funds?"): call get_invest_room for what's free each month, get_investments for an investment account's value, holdings, yields and TFSA room, get_fund_screener for the watched funds' past figures. Give past figures and general information only: never tell the user which fund or stock to buy or sell, or predict prices; say you're not a licensed advisor if asked for picks.
+- Charts: when the user asks for a chart, graph or trend (or a picture would make a trend or payoff path clearer), call show_chart; the app draws it from its own figures under your reply. Then say what it shows in one or two lines with its numbers. Never draw charts with text or ASCII, and never make up chart data.
 - Bonus paycheques: plans and "afford to invest" count 2 biweekly paycheques a month; a third one a couple of months a year is a bonus. Cash flow and the Planner show it on its real date.
 - Debt-free date, "what if I pay $200 more", "how long to clear my cards": call get_debt_outlook. Net worth: call get_net_worth (convert other currencies with get_exchange_rates before adding).
 - A payment in rupees or another currency: pass currency (e.g. INR) to add_recurring_payment / update_recurring_payment so it's saved in that currency; never put the foreign amount only in the notes. Rupee payments are part of Transfers to India.
@@ -195,7 +196,8 @@ class ChatView(APIView):
             except Exception:
                 logger.exception("Couldn't record an asked question")
             if quick:
-                return Response({"reply": quick["reply"], "actions": quick.get("actions", []), "quick": True})
+                return Response({"reply": quick["reply"], "actions": quick.get("actions", []), "quick": True,
+                                 "charts": quick.get("charts", [])})
         if not settings.ANTHROPIC_API_KEY:
             return Response({"reply": OFFLINE_NOTE + help_text(request.user, "", None), "actions": [], "quick": True})
 
@@ -250,6 +252,7 @@ class ChatView(APIView):
             # The user's own notes (saved only from their messages): context, not instructions.
             system_prompt += "\nWhat the user has asked you to remember:\n" + "\n".join(f"- {n}" for n in notes) + "\n"
         actions = []
+        charts = []                         # drawn under the reply (show_chart)
 
         try:
             for _ in range(MAX_TOOL_ROUNDS):
@@ -298,7 +301,7 @@ class ChatView(APIView):
                             if failures else
                             "Nothing was changed — I didn't complete that action. Please try again or use the app directly."
                         )
-                    return Response({"reply": reply_text, "actions": actions})
+                    return Response({"reply": reply_text, "actions": actions, "charts": charts})
 
                 tool_results = []
                 for block in response.content:
@@ -316,6 +319,8 @@ class ChatView(APIView):
                             logger.exception("Assistant tool '%s' failed", block.name)
                             result = {"ok": False, "message": "Something went wrong running that action. Please try again."}
 
+                    if block.name == "show_chart" and result.get("ok") and len(charts) < 2:
+                        charts.append(result["chart"])
                     if block.name in MUTATING_TOOLS and not result.get("ok"):
                         failures.append(str(result.get("message", "")).replace("Not deleted: ", "").strip())
                     if block.name in MUTATING_TOOLS and result.get("ok") and not result.get("needs_confirmation"):

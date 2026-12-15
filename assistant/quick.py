@@ -21,6 +21,12 @@ SUGGESTIONS = [
     "What's my net worth?",
     "How much interest am I paying?",
     "What are my planned recurring payments?",
+    "How much do I owe?",
+    "What's my biggest expense this week?",
+    "This month vs last month?",
+    "When is my emergency fund full?",
+    "How much can I afford to invest?",
+    "Chart my spending by month",
 ]
 
 
@@ -660,10 +666,63 @@ def compare_months(user, q, today):
     return text
 
 
+CHART_WORDS = re.compile(r"\b(chart|graph|plot|visuali[sz]e|visual)\b")
+CHART_KINDS = [
+    (r"categor", "spending_by_category"),
+    (r"usage|utili[sz]", "card_usage"),
+    (r"emergency", "emergency_fund"),
+    (r"net ?worth|\bworth\b", "net_worth"),
+    (r"cash ?flow|bank|balance|paycheque|payday", "cash_flow"),
+    (r"pay ?off|debt[- ]?free|paying (it )?off|over time", "debt_payoff"),
+    (r"\bdebts?\b|\bowe|loans?|cards?", "debts"),
+    (r"spen[dt]|spending|expenses?|income|month", "spending_by_month"),
+]
+
+
+def chart(user, q, today):
+    """ "Show me a chart of my spending" and the like: the chart, and a line about it."""
+    from .charts import KINDS, build_chart
+    kind = next((k for pattern, k in CHART_KINDS if re.search(pattern, q)), None)
+    if kind is None:
+        return {"reply": "I can draw these: " + "; ".join(v.lower() for v in KINDS.values())
+                         + '. Say e.g. "chart my spending by category".', "intent": "chart"}
+    params = {"month": _month(q, today)[0]} if kind == "spending_by_category" else {}
+    c = build_chart(user, kind, today=today, **params)
+    if c is None:
+        return {"reply": "There isn't enough data for that chart yet.", "intent": "chart"}
+    return {"reply": "Here it is. Tap the chart for exact amounts, or Table for the numbers.", "intent": "chart", "charts": [c]}
+
+
+# A chart that goes with a quick answer: (kind, params) from the question.
+ANSWER_CHARTS = {
+    "spending": lambda q, today: ("spending_by_category", {"month": _month(q, today)[0]}),
+    "compare_months": lambda q, today: ("spending_by_month", {}),
+    "owed": lambda q, today: ("debts", {}),
+    "debt_free": lambda q, today: ("debt_payoff", {}),
+    "emergency_fund": lambda q, today: ("emergency_fund", {}),
+    "net_worth": lambda q, today: ("net_worth", {}),
+}
+
+
+def _with_chart(user, out, q, today):
+    from .charts import build_chart
+    pick = ANSWER_CHARTS.get(out["intent"])
+    if pick is None:
+        return out
+    if out["intent"] == "spending":
+        from .insights import THEMES
+        if any(re.search(rf"\b{re.escape(t.split(' ')[0])}", q) for t in THEMES):
+            return out                       # "spent on coffee": the category chart isn't about that
+    kind, params = pick(q, today)
+    c = build_chart(user, kind, today=today, **params)
+    return {**out, "charts": [c]} if c else out
+
+
 def help_text(user, q, today):
     return ("I can answer these straight away:\n" + "\n".join(f"• {s}" for s in SUGGESTIONS)
             + '\n\nAnd log things for you: "spent $20 on gas", "coffee 4.50", "paid $300 on RBC". '
-              'Say "undo" to take back the last expense.')
+              'Say "undo" to take back the last expense or card payment.\n\n'
+              'And draw charts: "chart my spending by month", "graph my card usage", "chart my debt payoff".')
 
 
 # First match wins, so the more specific questions come first.
@@ -736,11 +795,13 @@ def answer(user, question, today=None):
     logged = log_entry(user, question, today)
     if logged:
         return logged
+    if CHART_WORDS.search(q) and not _own_names_in(user, q):
+        return chart(user, q, today)
     if COMPARE.search(q) and not _own_names_in(user, q):
-        return {"reply": compare_months(user, q, today), "intent": "compare_months"}
+        return _with_chart(user, {"reply": compare_months(user, q, today), "intent": "compare_months"}, q, today)
     if too_specific(user, q):
         return None
     for pattern, fn in INTENTS:
         if re.search(pattern, q):
-            return {"reply": fn(user, q, today), "intent": fn.__name__}
+            return _with_chart(user, {"reply": fn(user, q, today), "intent": fn.__name__}, q, today)
     return None
