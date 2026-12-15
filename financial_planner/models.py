@@ -300,7 +300,10 @@ class Investment(models.Model):
     """
 
     KIND_CHOICES = [("insurance", "Insurance"), ("chit", "Chit"), ("rd", "Recurring deposit"),
-                    ("fd", "Fixed deposit")]
+                    ("fd", "Fixed deposit"), ("portfolio", "Investment account")]
+    # An investment account's tax wrapper (Canada): the registered ones have contribution room.
+    ACCOUNT_TYPE_CHOICES = [("", "—"), ("tfsa", "TFSA"), ("fhsa", "FHSA"), ("rrsp", "RRSP"),
+                            ("non_registered", "Non-registered")]
     PAYOUT_CHOICES = [("", "Reinvested (paid at maturity)"), ("monthly", "Paid out monthly"),
                       ("quarterly", "Paid out quarterly"), ("yearly", "Paid out yearly")]
     FREQUENCY_CHOICES = [("weekly", "Weekly"), ("biweekly", "Every 2 weeks"), ("monthly", "Monthly"),
@@ -358,6 +361,11 @@ class Investment(models.Model):
     # Counts as the emergency fund: the fund's balance is what these are worth now,
     # and their own deposits are its monthly contribution.
     in_emergency_fund = models.BooleanField(default=False)
+    # Investment account (e.g. a Wealthsimple TFSA): its type, and the contribution room
+    # CRA showed on a date; deposits after that date use it up.
+    account_type      = models.CharField(max_length=16, choices=ACCOUNT_TYPE_CHOICES, blank=True, default="")
+    contribution_room = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    room_as_of        = models.DateField(null=True, blank=True)
     notes      = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

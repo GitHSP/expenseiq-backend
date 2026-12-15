@@ -457,3 +457,51 @@ class InvestmentPlannerPaymentTests(TestCase):
         self.api.patch(f"/api/fp/investments/{inv.id}/", {"is_active": False}, format="json")
         inv.recurring_item.refresh_from_db()
         self.assertFalse(inv.recurring_item.is_active)
+
+
+class InvestmentAccountTests(TestCase):
+    """An investment account (e.g. a TFSA at a robo-advisor): open-ended deposits,
+    the balance from the app, and the contribution room the deposits use up."""
+
+    def setUp(self):
+        self.user = make_user("acct@example.test")
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def test_tfsa_deposits_value_and_room(self):
+        res = self.client.post("/api/fp/investments/", {
+            "kind": "portfolio", "name": "Test TFSA", "provider": "Robo", "currency": "CAD",
+            "start_date": "2026-01-02", "payment": "60", "payment_frequency": "biweekly", "rate": "4",
+            "account_type": "tfsa", "contribution_room": "5000", "room_as_of": "2026-01-01",
+            "recurring_item": None, "planner_payment": "none"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        inv = Investment.objects.get(pk=res.data["id"])
+        s = summarize(inv, date(2026, 3, 1))
+        # Deposits every 2 weeks from Jan 2: Jan 2, 16, 30, Feb 13, 27 = 5.
+        self.assertEqual(s["payments_made"], 5)
+        self.assertEqual(Decimal(s["paid_so_far"]), Decimal("300.00"))
+        self.assertGreater(Decimal(s["value_now"]), Decimal("300"))            # a little growth at 4%
+        self.assertEqual(Decimal(s["room_used"]), Decimal("300.00"))
+        self.assertEqual(Decimal(s["room_left"]), Decimal("4700.00"))
+        self.assertFalse(s["over_room"])
+        self.assertEqual(Decimal(s["deposits_a_year"]).quantize(Decimal("1")), Decimal("1564"))
+
+        # The balance from the app replaces the estimate.
+        inv.current_value, inv.current_value_date = Decimal("310"), date(2026, 3, 1)
+        inv.save()
+        self.assertEqual(Decimal(summarize(inv, date(2026, 3, 1))["value_now"]).quantize(Decimal("1")), Decimal("310"))
+
+        # It counts toward net worth.
+        worth = self.client.get("/api/fp/net-worth/").data
+        self.assertIn("Test TFSA", [i["name"] for i in worth["investments"]])
+
+    def test_no_end_date_and_no_room_for_non_registered(self):
+        bad = self.client.post("/api/fp/investments/", {
+            "kind": "portfolio", "name": "X", "currency": "CAD", "start_date": "2026-01-02",
+            "payment": "60", "payment_frequency": "biweekly", "months": 12}, format="json")
+        self.assertEqual(bad.status_code, 400)
+        inv = Investment.objects.create(user=self.user, kind="portfolio", name="Cash", currency="CAD",
+                                        start_date=date(2026, 1, 2), payment=Decimal("50"),
+                                        payment_frequency="monthly", account_type="non_registered",
+                                        contribution_room=Decimal("1000"))
+        self.assertNotIn("room_left", summarize(inv, date(2026, 6, 1)))

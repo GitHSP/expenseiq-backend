@@ -63,7 +63,16 @@ def fetch(budget, key, symbol, need_name):
         elif _limited(d):
             return None, True
         else:
-            out["error"] = "Alpha Vantage has no weekly prices for this symbol. Check it with their symbol search."
+            out["error"] = "Alpha Vantage has no weekly prices for this symbol."
+            # A symbol typed without its exchange ending (XEQT for XEQT.TRT): suggest the listing.
+            if budget.left > 0:
+                base = symbol.split(".")[0]
+                found = [m for m in budget.av(key, function="SYMBOL_SEARCH", keywords=base).get("bestMatches", [])
+                         if m.get("1. symbol", "").upper() != symbol.upper()
+                         and m.get("1. symbol", "").upper().split(".")[0] == base.upper()]
+                if found:
+                    out["error"] += " Did you mean " + " or ".join(
+                        f"{m['1. symbol']} ({m.get('4. region', '')})" for m in found[:2]) + "?"
     if need_name and "weekly" in out and budget.left > 0:
         for m in budget.av(key, function="SYMBOL_SEARCH", keywords=symbol).get("bestMatches", []):
             if m.get("1. symbol", "").upper() == symbol.upper():

@@ -107,3 +107,29 @@ class WatchlistAndFeedTests(TestCase):
         self.assertEqual((sent[0]["name"], sent[0]["currency"]), ("Some Fund", "CAD"))
         self.assertNotIn("SECRETSYM", out.getvalue())
         self.assertIn("Updated 1", out.getvalue())
+
+
+class SuggestListingTests(TestCase):
+    def test_a_symbol_without_its_ending_gets_a_suggestion(self):
+        import contextlib
+        import io
+        import scripts.fund_prices as job
+        sent = []
+
+        def fake_http(url, data=None, headers=None):
+            if "alphavantage" in url:
+                if "SYMBOL_SEARCH" in url:
+                    return {"bestMatches": [{"1. symbol": "ABC.TRT", "4. region": "Toronto"},
+                                            {"1. symbol": "ABCD", "4. region": "United States"}]}
+                return {}                                          # no weekly prices
+            if data is None:
+                return {"due": [{"symbol": "ABC", "need_name": True}]}
+            sent.append(data)
+            return {"ok": True}
+
+        with mock.patch.object(job, "_http", fake_http), mock.patch.object(job.time, "sleep"), \
+                mock.patch.dict("os.environ", {"ALPHAVANTAGE_KEY": "x", "DEPLOY_KEY": KEY}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            job.main()
+        self.assertIn("Did you mean ABC.TRT (Toronto)?", sent[0]["error"])
+        self.assertNotIn("ABCD", sent[0]["error"])

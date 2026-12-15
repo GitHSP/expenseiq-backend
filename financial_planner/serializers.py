@@ -211,6 +211,7 @@ class InvestmentSerializer(serializers.ModelSerializer):
             'months', 'chit_value', 'prized', 'prized_date', 'prize_amount',
             'deposit_where', 'deposit_amount', 'deposit_rate', 'deposit_start',
             'compounding', 'interest_payout', 'is_active', 'in_emergency_fund', 'notes', 'payments', 'summary',
+            'account_type', 'contribution_room', 'room_as_of',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -282,7 +283,11 @@ class InvestmentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"payment": "Enter the amount deposited."})
         if kind == "rd" and not get("payment"):
             raise serializers.ValidationError({"payment": "Enter the deposit amount."})
-        allowed = {"rd": ("weekly", "biweekly", "monthly"),
+        if kind == "portfolio" and get("months"):
+            raise serializers.ValidationError({"months": "An investment account has no end date."})
+        if get("contribution_room") is not None and Decimal(get("contribution_room")) < 0:
+            raise serializers.ValidationError({"contribution_room": "Room can't be negative."})
+        allowed = {"rd": ("weekly", "biweekly", "monthly"), "portfolio": ("weekly", "biweekly", "monthly"),
                    "insurance": ("monthly", "quarterly", "half_yearly", "yearly")}.get(kind)
         if allowed and (get("payment_frequency") or "monthly") not in allowed:
             raise serializers.ValidationError({"payment_frequency": "That isn't an option for this investment."})

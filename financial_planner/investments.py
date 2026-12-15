@@ -111,7 +111,7 @@ def last_payment_date(inv):
 
 def summarize(inv, today=None):
     today = today or date.today()
-    fn = {"insurance": _insurance, "rd": _rd, "chit": _chit, "fd": _fd}[inv.kind]
+    fn = {"insurance": _insurance, "rd": _rd, "chit": _chit, "fd": _fd, "portfolio": _portfolio}[inv.kind]
     out = fn(inv, today)
     return {k: (str(_money(v)) if isinstance(v, Decimal) else v) for k, v in out.items()}
 
@@ -270,6 +270,34 @@ def _rd(inv, today):
         "matured": matured,
         "worth": value_now,
     }
+
+
+# ── investment account (e.g. a Wealthsimple TFSA) ──
+
+def _portfolio(inv, today):
+    """Regular deposits with no end date, growing at the expected rate, and the balance
+    from the app when one is typed in (like an open-ended RD). Registered accounts with
+    a contribution room: how much of it the deposits since that date have used."""
+    out = _rd(inv, today)
+    room = Decimal(inv.contribution_room) if inv.contribution_room is not None else None
+    if room is not None and inv.account_type in ("tfsa", "fhsa", "rrsp"):
+        since = inv.room_as_of or inv.start_date
+        step = STEP_DAYS.get(inv.payment_frequency)
+        used, i = Decimal(0), 0
+        while True:
+            d = inv.start_date + timedelta(days=step * i) if step else add_months(inv.start_date, i)
+            if d > today:
+                break
+            if d > since:
+                used += Decimal(inv.payment)
+            i += 1
+        per_year = Decimal(inv.payment) * (Decimal(365) / step if step else 12)
+        left = room - used
+        out.update({"room": room, "room_as_of": since.isoformat(), "room_used": used, "room_left": left,
+                    "deposits_a_year": per_year,
+                    "room_years_left": float(round(left / per_year, 1)) if per_year > 0 and left > 0 else None,
+                    "over_room": left < 0})
+    return out
 
 
 # ── fixed deposit ──
@@ -554,11 +582,12 @@ def savings_overview(user, today=None):
                 "paid_progress": float(min(paid / total, 1) * 100) if total else None,
                 **extra,
             })
-        elif inv.kind == "rd":
+        elif inv.kind in ("rd", "portfolio"):
             if not s.get("matured"):
-                per_month = Decimal(inv.payment)
+                step = STEP_DAYS.get(inv.payment_frequency)          # every 2 weeks is ~2.17 deposits a month
+                per_month = Decimal(inv.payment) * (Decimal(365) / step / 12 if step else 1)
             ends = s.get("maturity_date")
-            savings.append({"id": inv.id, "kind": "rd", "name": inv.name, "provider": inv.provider, "currency": inv.currency,
+            savings.append({"id": inv.id, "kind": inv.kind, "name": inv.name, "provider": inv.provider, "currency": inv.currency,
                             "paid_so_far": s["paid_so_far"], "payments_made": s["payments_made"],
                             "payments_left": s.get("payments_left"), "value_now": s["value_now"],
                             "interest_so_far": str(_money(Decimal(s["value_now"]) - Decimal(s["paid_so_far"]))),
