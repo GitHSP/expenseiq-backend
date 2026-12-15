@@ -976,6 +976,24 @@ def _investment_brief(inv):
     return out
 
 
+def plan_vacation(user, destination, start, end, travellers=1, ticket_per_person=None, daily_budget=None,
+                  daily_currency=None, **kwargs):
+    """A trip's money plan: cost (tickets, spending there, extras), bills back home while
+    away, the emergency fund accounts on the day they leave, citizenship days, suggestions."""
+    from datetime import date as _date
+    from financial_planner import vacation as trip
+    try:
+        s, e = _date.fromisoformat(str(start)), _date.fromisoformat(str(end))
+    except ValueError:
+        return {"ok": False, "message": "start and end must be dates (YYYY-MM-DD)."}
+    p = trip.plan(user, destination, s, e, travellers=travellers or 1, ticket=ticket_per_person,
+                  daily=daily_budget, daily_currency=daily_currency)
+    if not p["ok"]:
+        return p
+    return {**p, "plan_text": trip.reply(p), "chart": trip.chart(p),
+            "message": "The cost chart is shown under your reply."}
+
+
 def show_chart(user, kind, month=None, months=None, days=None, **kwargs):
     """Draw one of the app's charts under the reply (assistant/charts.py builds it from
     the app's own figures). The data comes back too, so the reply can describe it."""
@@ -1789,7 +1807,7 @@ TOOL_HANDLERS = {
     "get_exchange_rates": get_exchange_rates,
     "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
     "get_debt_outlook": get_debt_outlook, "get_net_worth": get_net_worth, "get_savings_overview": get_savings_overview,
-    "show_chart": show_chart,
+    "show_chart": show_chart, "plan_vacation": plan_vacation,
     "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
@@ -2108,6 +2126,24 @@ TOOL_SCHEMAS = [
         "input_schema": {"type": "object", "properties": {
             "name": {"type": "string", "description": "Debt name or part of it; leave out for all active debts."},
             "months": {"type": "integer", "description": "How far back, default 12."}}},
+    },
+    {
+        "name": "plan_vacation",
+        "description": ("Plan a vacation money-wise: trip cost (return tickets, spending there per day, 10% extras), "
+                        "bills due back home in Canada while away vs paycheques, what the emergency fund accounts (where "
+                        "the user saves for trips) hold on the day they leave and after the trip, the citizenship-date "
+                        "effect, and suggestions. Fares/daily costs are typical estimates unless the user gives theirs. "
+                        "Destinations: India (and Indian cities), US, UK, Europe, UAE, Mexico, Caribbean, Philippines, "
+                        "Southeast Asia, Australia, within Canada. Draws a cost chart."),
+        "input_schema": {"type": "object", "properties": {
+            "destination": {"type": "string", "description": "Country or city, e.g. 'India' or 'Kochi'."},
+            "start": {"type": "string", "description": "Leaving date, YYYY-MM-DD."},
+            "end": {"type": "string", "description": "Return date, YYYY-MM-DD."},
+            "travellers": {"type": "integer", "description": "How many people (default 1)."},
+            "ticket_per_person": {"type": "number", "description": "The user's real return fare per person in CAD, if given."},
+            "daily_budget": {"type": "number", "description": "The user's spending per day there (whole group), if given."},
+            "daily_currency": {"type": "string", "enum": ["CAD", "INR", "USD", "EUR", "GBP", "AED", "AUD"]}},
+            "required": ["destination", "start", "end"]},
     },
     {
         "name": "show_chart",

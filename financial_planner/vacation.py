@@ -1,0 +1,413 @@
+"""
+Plan a vacation, money-wise: what the trip costs, what's due back home in Canada
+while you're away, whether the emergency fund accounts (where the user saves for
+trips) cover it on the day you leave, how it moves the citizenship date, and
+general suggestions.
+
+Fares and daily costs are rough typical figures (CAD return economy from a major
+Canadian airport; daily spending per person in the local currency), always shown
+as estimates. The user's own quote or daily budget replaces them.
+General information only, never financial advice.
+"""
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+import re
+from types import SimpleNamespace
+
+D0 = Decimal("0")
+EXTRAS = Decimal("0.10")         # gifts, transfers, surprises
+MAX_DAYS = 120
+# Day-to-day spending you don't have while away (left out of the bills at home).
+LOCAL_SPEND = re.compile(r"grocer|\bgas\b|fuel|petrol|dining|eating out|restaurant|coffee|take ?out|food|lunch|snack", re.I)
+
+# key: (name, currency, (low, usual, peak) CAD return fare per person, daily per person in currency, peak months, aliases)
+DESTINATIONS = {
+    "india": ("India", "INR", (1300, 1700, 2400), 2500, {12, 1, 6, 7, 8},
+              ["india", "kerala", "kochi", "cochin", "trivandrum", "thiruvananthapuram", "calicut", "kozhikode", "delhi",
+               "mumbai", "bangalore", "bengaluru", "chennai", "hyderabad", "goa", "kolkata", "pune", "home country"]),
+    "uae": ("the UAE", "AED", (1100, 1400, 1900), 400, {12, 1}, ["dubai", "uae", "abu dhabi", "emirates"]),
+    "uk": ("the UK", "GBP", (800, 1100, 1500), 100, {6, 7, 8, 12}, ["uk", "london", "england", "scotland", "britain"]),
+    "europe": ("Europe", "EUR", (850, 1150, 1600), 110, {6, 7, 8, 12},
+               ["europe", "paris", "france", "italy", "rome", "spain", "germany", "portugal", "greece", "amsterdam",
+                "netherlands", "switzerland", "ireland"]),
+    "usa": ("the US", "USD", (350, 550, 800), 150, {7, 8, 12},
+            ["usa", "us", "united states", "america", "new york", "florida", "orlando", "miami", "las vegas", "vegas",
+             "california", "los angeles", "seattle", "chicago", "boston", "hawaii"]),
+    "mexico": ("Mexico", "USD", (550, 800, 1100), 90, {12, 1, 2, 3}, ["mexico", "cancun", "puerto vallarta", "cabo"]),
+    "caribbean": ("the Caribbean", "USD", (600, 900, 1300), 120, {12, 1, 2, 3},
+                  ["caribbean", "cuba", "jamaica", "dominican", "punta cana", "bahamas", "aruba", "barbados"]),
+    "philippines": ("the Philippines", "USD", (1300, 1600, 2100), 70, {12, 1}, ["philippines", "manila", "cebu"]),
+    "se_asia": ("Southeast Asia", "USD", (1200, 1500, 2000), 70, {12, 1, 2},
+                ["thailand", "bangkok", "vietnam", "bali", "indonesia", "singapore", "malaysia", "sri lanka"]),
+    "australia": ("Australia", "AUD", (1600, 2000, 2700), 180, {12, 1}, ["australia", "sydney", "melbourne"]),
+    "canada": ("Canada", "CAD", (300, 500, 750), 170, {7, 8, 12},
+               ["vancouver", "toronto", "montreal", "calgary", "halifax", "banff", "quebec", "ottawa", "victoria",
+                "jasper", "niagara", "within canada", "in canada"]),
+}
+SYMBOLS = {"INR": "₹", "USD": "US$", "GBP": "£", "EUR": "€", "AED": "AED ", "AUD": "A$", "CAD": "$"}
+
+
+def find_destination(text):
+    t = f" {str(text or '').lower()} "
+    best = None
+    for key, row in DESTINATIONS.items():
+        for alias in row[5]:
+            if f" {alias} " in t.replace(",", " ").replace(".", " ") and (best is None or len(alias) > best[1]):
+                best = (key, len(alias))
+    return best[0] if best else None
+
+
+def _money(v):
+    return Decimal(v).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def cad(v):
+    v = Decimal(v)
+    return f"{'-' if v < 0 else ''}${abs(v):,.0f}"
+
+
+def local(v, currency):
+    return f"{SYMBOLS.get(currency, currency + ' ')}{Decimal(v):,.0f}"
+
+
+def _fund_on(user, fund, today, day):
+    from .investments import fund_deposits
+    return Decimal(fund.current_balance) + sum((a for d, a, _ in fund_deposits(user, today, day) if d <= day), D0)
+
+
+def _citizenship(user, start, end, today):
+    from .citizen_models import CitizenProfile, Stay, Trip
+    from .citizenship import earliest
+    profile = CitizenProfile.objects.filter(user=user).first()
+    if not profile or not profile.pr_date:
+        return None
+    trips, stays = list(Trip.objects.filter(user=user)), list(Stay.objects.filter(user=user))
+    if any(t.left <= start and (t.returned or start) >= end for t in trips):
+        return None                                      # already in the record
+    before = earliest(profile, trips, stays, today)
+    after = earliest(profile, trips + [SimpleNamespace(left=start, returned=end)], stays, today)
+    return {"away_days": max((end - start).days - 1, 0),
+            "before": before.isoformat() if before else None, "after": after.isoformat() if after else None}
+
+
+def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, daily_currency=None, today=None):
+    """The whole plan as a dict (amounts as strings, CAD unless named)."""
+    from django.utils import timezone
+    from .fx import current_rates
+    from .investments import emergency_fund
+    from .models import Debt
+    from .schedule import payments, paydays
+    today = today or timezone.localdate()
+    key = destination if destination in DESTINATIONS else find_destination(destination)
+    if key is None:
+        return {"ok": False, "message": "Which country or city? I know typical costs for India, the US, the UK, Europe, "
+                                        "the UAE, Mexico, the Caribbean, the Philippines, Southeast Asia, Australia "
+                                        "and trips within Canada."}
+    if end <= start:
+        return {"ok": False, "message": "The return date has to be after the day you leave."}
+    if start < today:
+        return {"ok": False, "message": "That trip starts in the past. Which dates are you planning?"}
+    if (end - start).days > MAX_DAYS:
+        return {"ok": False, "message": f"That's over {MAX_DAYS} days. For a long stay, plan it in parts."}
+    name, cur, fares, per_day, peak_months, _ = DESTINATIONS[key]
+    travellers = max(1, min(int(travellers or 1), 9))
+    days = (end - start).days
+    rates = current_rates(user) if cur != "CAD" or (daily_currency and daily_currency != "CAD") else {}
+
+    # Tickets.
+    peak = start.month in peak_months or end.month in peak_months
+    if ticket:
+        per_ticket, ticket_source = _money(Decimal(str(ticket))), "yours"
+    else:
+        per_ticket, ticket_source = Decimal(fares[2] if peak else fares[1]), "estimate"
+    tickets = per_ticket * travellers
+
+    # Spending there.
+    if daily:
+        d_cur = (daily_currency or "CAD").upper()
+        d_amount, d_source, d_total = Decimal(str(daily)), "yours", Decimal(str(daily)) * days
+    else:
+        d_cur, d_amount, d_source = cur, Decimal(per_day * travellers), "estimate"
+        d_total = d_amount * days
+    rate = Decimal(str(rates.get(d_cur))) if d_cur != "CAD" and rates.get(d_cur) else None
+    if d_cur != "CAD" and rate is None:
+        return {"ok": False, "message": f"I don't have today's {d_cur} rate yet. Open the Investments page once, then ask again."}
+    spending = _money(d_total / rate) if rate else _money(d_total)
+    extras = _money((tickets + spending) * EXTRAS)
+    trip = _money(tickets + spending + extras)
+
+    # Back home while away: bills and paycheques from the day you leave to the day you're back.
+    bills, pay, skipped = [], [], []
+    for e in payments(user, end, today, undated="careful"):
+        if not (start <= e["date"] <= end) or e["by_card"]:
+            continue
+        kind = e["key"][0] if e["key"] else None
+        row = {"date": e["date"].isoformat(), "label": re.sub(r"\s*\(.*?\)", "", e["label"]).strip() or e["label"],
+               "amount": str(_money(abs(e["amount"])))}
+        if e["amount"] > 0:
+            pay.append(row)
+        elif kind in ("savings", "bonus_pay"):
+            continue
+        elif LOCAL_SPEND.search(e["label"]):
+            skipped.append(row)
+        else:
+            bills.append(row)
+    bills_total = sum((Decimal(b["amount"]) for b in bills), D0)
+    pay_total = sum((Decimal(p["amount"]) for p in pay), D0)
+    home_short = max(bills_total - pay_total, D0)
+
+    # Paying for it from the emergency fund accounts.
+    fund, _linked = emergency_fund(user, today)
+    funding = None
+    if fund is not None:
+        at_leave = _fund_on(user, fund, today, start)
+        book_by = max(today, start - timedelta(days=75))
+        at_booking = _fund_on(user, fund, today, book_by)
+        after = at_leave - trip
+        n_pay = len([d for d, _ in paydays(user, today + timedelta(days=1), start - timedelta(days=1), today)])
+        short = max(trip - at_leave, D0)
+        target = Decimal(fund.target_amount)
+        funding = {"now": str(_money(fund.current_balance)), "at_leave": str(_money(at_leave)),
+                   "target": str(_money(target)), "after_trip": str(_money(after)),
+                   "after_percent": float(round(after / target * 100)) if target else None,
+                   "short": str(_money(short)), "paycheques": n_pay,
+                   "per_paycheque": str(_money(short / n_pay)) if short and n_pay else None,
+                   "book_by": book_by.isoformat(), "book_now": book_by == today, "at_booking": str(_money(at_booking))}
+
+    citizenship = _citizenship(user, start, end, today) if cur != "CAD" else None
+
+    # Suggestions (general information).
+    tips = []
+    ahead = (start - today).days
+    if ticket_source == "estimate":
+        if ahead > 120:
+            tips.append(f"Fares to {name} are usually best about 2–4 months ahead: watch prices from "
+                        f"{_d(start - timedelta(days=120))} and aim to book by {_d(start - timedelta(days=60))}.")
+        elif ahead > 45:
+            tips.append("Book soon: fares usually climb in the last 6–8 weeks. A price alert on Google Flights helps.")
+        else:
+            tips.append("It's close to departure, when fares usually climb; if you see a fair price, book it.")
+    if peak:
+        tips.append(f"Your dates fall in {name}'s busy season, so fares run higher; moving the trip by a week or two "
+                    "outside it can save a few hundred dollars a ticket.")
+    if Debt.objects.filter(user=user, is_active=True, debt_type="credit_card").exists():
+        tips.append("If the tickets go on a credit card, pay that charge in full from the fund before the statement "
+                    "date, so it adds no interest and doesn't push your card usage up.")
+    if cur != "CAD":
+        tips.append("Cards usually add a ~2.5% foreign transaction fee abroad; a card without that fee, or sending "
+                    f"{'rupees' if cur == 'INR' else 'money'} ahead with a transfer service, usually costs less.")
+    if bills:
+        tips.append(f"Set up autopay (or pay early) for the {len(bills)} bill{'s' if len(bills) != 1 else ''} due "
+                    "while you're away, so nothing is missed from abroad.")
+    if funding and funding["after_percent"] is not None and Decimal(funding["after_trip"]) >= 0 and funding["after_percent"] < 50:
+        tips.append(f"The trip leaves the emergency fund at about {funding['after_percent']:.0f}% of its target; "
+                    "plan to rebuild it after you're back.")
+    if cur != "CAD":
+        tips.append("Get travel medical insurance: provincial health coverage pays very little outside Canada.")
+
+    return {
+        "ok": True, "destination": name, "start": start.isoformat(), "end": end.isoformat(), "days": days,
+        "travellers": travellers, "peak": peak,
+        "tickets": {"per_person": str(per_ticket), "total": str(_money(tickets)), "source": ticket_source,
+                    "range": [fares[0], fares[2]]},
+        "spending": {"daily": str(d_amount), "currency": d_cur, "total_local": str(_money(d_total)),
+                     "cad": str(spending), "source": d_source, "rate": float(rate) if rate else None},
+        "extras": str(extras), "trip_total": str(trip),
+        "home": {"left_out": skipped, "bills": bills, "bills_total": str(_money(bills_total)), "paycheques": pay,
+                 "pay_total": str(_money(pay_total)), "short": str(_money(home_short))},
+        "funding": funding, "citizenship": citizenship, "suggestions": tips,
+        "note": "Fares and daily costs are typical estimates; replace them with your real quote and budget.",
+    }
+
+
+def chart(p):
+    """The cost breakdown, for the chat."""
+    rows = [{"label": "Tickets", "amount": float(p["tickets"]["total"])},
+            {"label": f"Spending in {p['destination'].replace('the ', '')}", "amount": float(p["spending"]["cad"])},
+            {"label": "Extras (10%)", "amount": float(p["extras"])}]
+    if Decimal(p["home"]["bills_total"]):
+        rows.append({"label": "Bills at home", "amount": float(p["home"]["bills_total"])})
+    return {"kind": "vacation", "type": "hbar", "title": f"Trip to {p['destination']}", "x": "label",
+            "series": [{"key": "amount", "name": "Cost"}], "data": rows, "unit": "$",
+            "headline": {"label": "Trip cost", "value": float(p["trip_total"]),
+                         "sub": f"{p['days']} days · {p['travellers']} {'person' if p['travellers'] == 1 else 'people'}"},
+            "note": "Bills at home are paid from your paycheques as usual; they're shown so you can see the whole picture."}
+
+
+def _d(d):
+    d = date.fromisoformat(d) if isinstance(d, str) else d
+    return f"{d:%b} {d.day}"
+
+
+def reply(p):
+    """The plan as a chat reply."""
+    t, s, f, h, c = p["tickets"], p["spending"], p["funding"], p["home"], p["citizenship"]
+    people = f"{p['travellers']} {'person' if p['travellers'] == 1 else 'people'}"
+    start, end = date.fromisoformat(p["start"]), date.fromisoformat(p["end"])
+    lines = [f"**Trip to {p['destination']}: {_d(p['start'])} – {_d(p['end'])}, {end.year} ({p['days']} days, {people})**", "",
+             f"**Trip cost: {cad(p['trip_total'])}**"]
+    if t["source"] == "estimate":
+        each = f"{cad(t['per_person'])} return each, " if p["travellers"] > 1 else "return, "
+        lines.append(f"- Tickets: {cad(t['total'])} ({each}a typical {'busy-season ' if p['peak'] else ''}fare; "
+                     f"usually {cad(t['range'][0])}–{cad(t['range'][1])} a person). "
+                     'Found a real fare? Say "ticket is $1,450".')
+    else:
+        each = f"{cad(t['per_person'])} each, " if p["travellers"] > 1 else ""
+        lines.append(f"- Tickets: {cad(t['total'])} ({each}your quote)")
+    daily = local(s["daily"], s["currency"])
+    lines.append(f"- Spending there: {daily} a day × {p['days']} days = {local(s['total_local'], s['currency'])}"
+                 + (f" ≈ {cad(s['cad'])}" if s["currency"] != "CAD" else "")
+                 + (" (a typical amount; say \"budget ₹3000 a day\" to change it)" if s["source"] == "estimate" else ""))
+    lines.append(f"- Extras, 10% (gifts, transfers, surprises): {cad(p['extras'])}")
+    lines += ["", f"**Back home while you're away**"]
+    if h["bills"]:
+        lines.append(f"- Bills due: {cad(h['bills_total'])} (" + ", ".join(
+            f"{b['label']} {cad(b['amount'])} {_d(b['date'])}" for b in h["bills"][:5])
+                     + (f", +{len(h['bills']) - 5} more" if len(h["bills"]) > 5 else "") + ")")
+    else:
+        lines.append("- No bills fall due while you're away.")
+    if h["left_out"]:
+        names = sorted({b["label"] for b in h["left_out"]})
+        lines.append(f"- Left out: {', '.join(names)} (day-to-day spending you won't have while away)")
+    if h["paycheques"]:
+        lines.append(f"- Paycheques then: {cad(h['pay_total'])} ({len(h['paycheques'])}), if your time off is paid")
+    if Decimal(h["short"]):
+        lines.append(f"- !!Keep {cad(h['short'])} extra in chequing!! to cover the bills while you're away")
+    elif h["bills"]:
+        lines.append("- Your paycheques cover them.")
+    if f:
+        lines += ["", "**Paying for it (emergency fund accounts)**",
+                  f"- By {_d(p['start'])}: {cad(f['at_leave'])} (now {cad(f['now'])})"]
+        if Decimal(f["short"]):
+            lines.append(f"- !!Short {cad(f['short'])}!!" + (
+                f": put aside about {cad(f['per_paycheque'])} more from each of your {f['paycheques']} paycheques before you leave."
+                if f["per_paycheque"] else "."))
+        else:
+            lines.append(f"- After the trip: {cad(f['after_trip'])} left of the {cad(f['target'])} target"
+                         + (f" ({f['after_percent']:.0f}%)" if f["after_percent"] is not None else ""))
+        if t["source"] == "estimate" and not f["book_now"]:
+            lines.append(f"- Booking around {_d(f['book_by'])}: about {cad(f['at_booking'])} in the fund then")
+    if c:
+        line = f"**Citizenship:** {c['away_days']} days outside Canada"
+        if c["before"] and c["before"] == c["after"]:
+            line += "; your earliest application date doesn't change."
+        elif c["before"]:
+            line += (f"; your earliest application date moves from {_d(c['before'])}, {c['before'][:4]} to "
+                     + (f"{_d(c['after'])}, {c['after'][:4]}." if c["after"] else "beyond 6 years from now."))
+        else:
+            line += "."
+        lines += ["", line + " Add the trip to your Citizenship record once it's booked."]
+    if p["suggestions"]:
+        lines += ["", "**Suggestions**"] + [f"- {x}" for x in p["suggestions"]]
+    return "\n".join(lines)
+
+
+# ── Reading a request: "plan my vacation to India Mar 3 to Mar 24, ticket $1450, ₹3000 a day" ──
+
+_M = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_ORD = r"(?:st|nd|rd|th)?"
+_DATE = re.compile(
+    rf"(?P<iso>(?P<iy>\d{{4}})-(?P<im>\d{{1,2}})-(?P<id>\d{{1,2}}))"
+    rf"|(?P<md>\b(?P<md_m>{_M})\s+(?P<md_d>\d{{1,2}}){_ORD}\b(?:,?\s*(?P<md_y>\d{{4}}))?"
+    rf"(?:\s*(?:-|–|to|until|till|through)\s*(?P<md_to>\d{{1,2}}){_ORD}\b(?!\s*(?:days?|weeks?|nights?|people|persons|adults|[:$])))?)"
+    rf"|(?P<dm>\b(?P<dm_d>\d{{1,2}}){_ORD}\s+(?:of\s+)?(?P<dm_m>{_M})(?:,?\s*(?P<dm_y>\d{{4}}))?)")
+_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+_DURATION = re.compile(r"\bfor\s+(\d+|a|an|one|two|three|four|five|six)\s*(day|week|month)s?\b")
+_PEOPLE = re.compile(r"\b(\d|two|three|four|five|six)\s*(?:people|persons|adults|travell?ers|of us)\b")
+_COUPLE = re.compile(r"\b(?:me|i) and my (?:wife|husband|partner|spouse|mom|mother|dad|father|friend|brother|sister|girlfriend|boyfriend)\b|\bwith my (?:wife|husband|partner|spouse)\b")
+_TICKET = re.compile(r"\b(?:tickets?|fares?|flights?|air ?fare)\b[^\d$₹\n]{0,25}(?:\$|cad\s*|ca\$)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k\b)?(?![\d,]*\s*(?:a|per|/)\s*day)")
+_TICKET_TOTAL = re.compile(r"\b(?:total|for (?:both|all|us|the two|everyone))\b")
+_DAILY = re.compile(r"(₹|rs\.?\s*|inr\s*|us\$|usd\s*|cad\s*|ca\$|\$|€|£|aed\s*)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k\b)?\s*"
+                    r"(inr|rupees|rs|usd|cad|eur|euros?|gbp|pounds?|aed|dirhams?)?\s*(?:a|per|/|each)\s*day\b")
+_CUR = {"₹": "INR", "rs": "INR", "rs.": "INR", "inr": "INR", "rupees": "INR", "us$": "USD", "usd": "USD", "$": "CAD",
+        "cad": "CAD", "ca$": "CAD", "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR", "£": "GBP", "gbp": "GBP",
+        "pound": "GBP", "pounds": "GBP", "aed": "AED", "dirham": "AED", "dirhams": "AED"}
+
+
+def _num(s, k=None):
+    v = Decimal(s.replace(",", ""))
+    return v * 1000 if k else v
+
+
+def _resolve(m, d, y, today, after=None):
+    """A month and day as a date: the year given, else the next time it comes
+    (after `after` for a return date)."""
+    yr = int(y) if y else (after.year if after else today.year)
+    try:
+        out = date(yr, m, d)
+        if not y and out < (after or today):
+            out = date(yr + 1, m, d)
+    except ValueError:
+        return None
+    return out
+
+
+def parse_request(text, today):
+    """What a message says about a trip: destination, start, end, travellers, ticket
+    (per person), daily budget and its currency. Missing ones are None."""
+    t = " ".join(str(text or "").lower().split())
+    out = {"destination": find_destination(t), "start": None, "end": None, "travellers": None,
+           "ticket": None, "daily": None, "daily_currency": None}
+    dates = []
+    for m in _DATE.finditer(t):
+        if m.group("iso"):
+            try:
+                dates.append(date(int(m.group("iy")), int(m.group("im")), int(m.group("id"))))
+            except ValueError:
+                pass
+        elif m.group("md"):
+            mon = _MONTHS.index(m.group("md_m")[:3]) + 1
+            first = _resolve(mon, int(m.group("md_d")), m.group("md_y"), today, dates[0] if dates else None)
+            if first:
+                dates.append(first)
+                if m.group("md_to"):
+                    second = _resolve(mon, int(m.group("md_to")), None, today, first)
+                    if second:
+                        dates.append(second)
+        else:
+            mon = _MONTHS.index(m.group("dm_m")[:3]) + 1
+            d = _resolve(mon, int(m.group("dm_d")), m.group("dm_y"), today, dates[0] if dates else None)
+            if d:
+                dates.append(d)
+    if dates:
+        out["start"] = dates[0]
+        if len(dates) > 1:
+            out["end"] = dates[1]
+    dur = _DURATION.search(t)
+    if dur and out["start"] and not out["end"]:
+        n = int(dur.group(1)) if dur.group(1).isdigit() else _WORDS[dur.group(1)]
+        out["end"] = out["start"] + timedelta(days=n * {"day": 1, "week": 7, "month": 30}[dur.group(2)])
+    elif dur:
+        n = int(dur.group(1)) if dur.group(1).isdigit() else _WORDS[dur.group(1)]
+        out["days"] = n * {"day": 1, "week": 7, "month": 30}[dur.group(2)]
+    ppl = _PEOPLE.search(t)
+    if ppl:
+        out["travellers"] = int(ppl.group(1)) if ppl.group(1).isdigit() else _WORDS[ppl.group(1)]
+    elif _COUPLE.search(t):
+        out["travellers"] = 2
+    tk = _TICKET.search(t)
+    if tk:
+        out["ticket"] = _num(tk.group(1), tk.group(2))
+        out["ticket_total"] = bool(_TICKET_TOTAL.search(t[tk.start():tk.end() + 30]))
+    dl = _DAILY.search(t)
+    if dl:
+        out["daily"] = _num(dl.group(2), dl.group(3))
+        sym = (dl.group(1) or dl.group(4) or "").strip().rstrip(".") or ""
+        out["daily_currency"] = _CUR.get(sym) or _CUR.get(sym + ".") or None
+    return out
+
+
+def merge(pieces, today):
+    """Several messages about the same trip, later ones winning."""
+    out = {}
+    for text in pieces:
+        p = parse_request(text, today)
+        if p["start"] and not p["end"] and out.get("start") and out.get("end"):
+            p["end"] = p["start"] + (out["end"] - out["start"])          # "leave mar 5 instead": same length
+        if p.get("days") and out.get("start"):
+            p["end"] = out["start"] + timedelta(days=p["days"])
+        for k, v in p.items():
+            if v is not None and k != "days":
+                out[k] = v
+    return out

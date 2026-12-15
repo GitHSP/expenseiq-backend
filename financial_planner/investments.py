@@ -775,12 +775,34 @@ def _fund_forecast(user, today, years):
     linked accounts' deposits (their Planner payments, or every deposit from the start
     date), the separate emergency savings transfer, and the bonus paycheque transfers.
     {"date", "months", "deposits", "bonus"}, or None when it's full or won't get there."""
-    from .models import Investment
-    from .schedule import payments
     fund, linked = emergency_fund(user, today)
     if fund is None or fund.is_funded:
         return None
     end = add_months(today, 12 * years)
+    adds = fund_deposits(user, today, end)
+    balance, need = Decimal(fund.current_balance), Decimal(fund.target_amount)
+    n, bonus = 0, Decimal("0.00")
+    path = [{"date": today.isoformat(), "balance": str(_money(balance))}]
+    for d, amount, is_bonus in adds:
+        balance += amount
+        n += 1
+        bonus += amount if is_bonus else 0
+        if path[-1]["date"] == d.isoformat():
+            path[-1]["balance"] = str(_money(balance))
+        else:
+            path.append({"date": d.isoformat(), "balance": str(_money(balance))})
+        if balance >= need:
+            return {"date": d.isoformat(), "months": months_between(today, d) + (1 if d.day > today.day else 0),
+                    "deposits": n, "bonus": str(_money(bonus)), "path": path}
+    return None
+
+
+def fund_deposits(user, today, end):
+    """[(date, CAD, bonus?)] going into the emergency fund after today up to `end`:
+    the linked accounts' deposits (their Planner payments, or every deposit from the
+    start date), the separate emergency savings transfer and the bonus paycheque transfers."""
+    from .models import Investment
+    from .schedule import payments
     invs = list(Investment.objects.filter(user=user, is_active=True, in_emergency_fund=True))
     rec_ids = {i.recurring_item_id for i in invs if i.recurring_item_id}
     rates = {}
@@ -810,18 +832,4 @@ def _fund_forecast(user, today, years):
             i += 1
             d = inv.start_date + timedelta(days=step * i) if step else add_months(inv.start_date, i)
     adds.sort(key=lambda a: a[0])
-    balance, need = Decimal(fund.current_balance), Decimal(fund.target_amount)
-    n, bonus = 0, Decimal("0.00")
-    path = [{"date": today.isoformat(), "balance": str(_money(balance))}]
-    for d, amount, is_bonus in adds:
-        balance += amount
-        n += 1
-        bonus += amount if is_bonus else 0
-        if path[-1]["date"] == d.isoformat():
-            path[-1]["balance"] = str(_money(balance))
-        else:
-            path.append({"date": d.isoformat(), "balance": str(_money(balance))})
-        if balance >= need:
-            return {"date": d.isoformat(), "months": months_between(today, d) + (1 if d.day > today.day else 0),
-                    "deposits": n, "bonus": str(_money(bonus)), "path": path}
-    return None
+    return [a for a in adds if a[0] <= end]

@@ -67,6 +67,7 @@ Guidelines:
 - Savings ("how much am I saving", "when does my RD mature", "what does my chit pay"): call get_savings_overview.
 - Emergency fund ("when will my emergency fund be full?", "how much is in it?"): call get_emergency_fund and give the forecast date from it, never months worked out from the monthly average. The bonus (third) paycheque in a 3-paycheque month goes to the fund in the Planner, after that month's own payments.
 - Investing ("how much can I invest?", "how's my TFSA doing?", "what's the yield on my funds?"): call get_invest_room for what's free each month, get_investments for an investment account's value, holdings, yields and TFSA room, get_fund_screener for the watched funds' past figures. Give past figures and general information only: never tell the user which fund or stock to buy or sell, or predict prices; say you're not a licensed advisor if asked for picks.
+- Vacations: when the user wants to plan a trip ("plan my vacation to India Mar 3 to 24"), call plan_vacation and present its plan_text (you may tidy it, but keep every figure, the estimate labels and the suggestions). Fares and daily costs there are typical estimates; when the user gives a real fare or daily budget, call it again with ticket_per_person / daily_budget. They save for trips in their emergency fund accounts. General information only: no specific airline, card or product recommendations.
 - Charts: when the user asks for a chart, graph or trend (or a picture would make a trend or payoff path clearer), call show_chart; the app draws it from its own figures under your reply. Then say what it shows in one or two lines with its numbers. Never draw charts with text or ASCII, and never make up chart data.
 - Bonus paycheques: plans and "afford to invest" count 2 biweekly paycheques a month; a third one a couple of months a year is a bonus. Cash flow and the Planner show it on its real date.
 - Debt-free date, "what if I pay $200 more", "how long to clear my cards": call get_debt_outlook. Net worth: call get_net_worth (convert other currencies with get_exchange_rates before adding).
@@ -190,7 +191,7 @@ class ChatView(APIView):
         force_ai = request.data.get("force_ai") is True          # "ask Aurora properly": skip quick answers
         if not force_ai and isinstance(raw_messages, list) and raw_messages and isinstance(raw_messages[-1], dict)                 and raw_messages[-1].get("role") == "user" and isinstance(raw_messages[-1].get("content"), str):
             question = raw_messages[-1]["content"]
-            quick = answer(request.user, question)
+            quick = answer(request.user, question, history=raw_messages[:-1])
             try:                                   # learn the questions asked often (never blocks a reply)
                 learned.record(request.user, question, quick["intent"] if quick else None)
             except Exception:
@@ -319,7 +320,7 @@ class ChatView(APIView):
                             logger.exception("Assistant tool '%s' failed", block.name)
                             result = {"ok": False, "message": "Something went wrong running that action. Please try again."}
 
-                    if block.name == "show_chart" and result.get("ok") and len(charts) < 2:
+                    if block.name in ("show_chart", "plan_vacation") and result.get("ok") and result.get("chart") and len(charts) < 2:
                         charts.append(result["chart"])
                     if block.name in MUTATING_TOOLS and not result.get("ok"):
                         failures.append(str(result.get("message", "")).replace("Not deleted: ", "").strip())

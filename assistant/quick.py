@@ -27,6 +27,7 @@ SUGGESTIONS = [
     "When is my emergency fund full?",
     "How much can I afford to invest?",
     "Chart my spending by month",
+    "Plan my vacation to India Mar 3 to Mar 24",
 ]
 
 
@@ -718,10 +719,60 @@ def _with_chart(user, out, q, today):
     return {**out, "charts": [c]} if c else out
 
 
+TRIP = re.compile(r"\b(vacation|vacay|holiday|trip|travel|travell?ing|visit|visiting)\b")
+TRIP_PLAN = re.compile(r"\b(plan|planning|budget|cost|afford)\b")
+TRIP_FOLLOW = re.compile(
+    r"\b(tickets?|fares?|flights?|air ?fare)\b.*\d"
+    r"|\d\s*(k\b)?\s*(inr|rupees|rs|usd|cad|aed|eur|gbp)?\s*(a|per|/|each)\s*day"
+    r"|\b(\d|two|three|four|five|six)\s*(people|persons|adults|travell?ers|of us)\b"
+    r"|\b(leave|leaving|return|returning|come back|coming back|instead)\b.*\d"
+    r"|\bfor\s+(\d+|a|one|two|three|four)\s*(days?|weeks?)\b")
+
+
+def _is_trip_plan(q):
+    from financial_planner.vacation import find_destination
+    return bool(TRIP.search(q) and (TRIP_PLAN.search(q) or find_destination(q)))
+
+
+def vacation(user, q, history, today):
+    """ "Plan my vacation to India Mar 3 to Mar 24", and follow-ups to it ("ticket is
+    $1450", "budget ₹2000 a day", "2 people", "leave Mar 5 instead")."""
+    from financial_planner import vacation as trip
+    if _is_trip_plan(q):
+        pieces = [q]
+    elif TRIP_FOLLOW.search(q):
+        asked = [" ".join(str(m.get("content") or "").lower().split()) for m in (history or [])
+                 if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str)][-6:]
+        start = next((i for i in range(len(asked) - 1, -1, -1) if _is_trip_plan(asked[i])), None)
+        if start is None:
+            return None
+        pieces = [asked[start]] + [a for a in asked[start + 1:] if TRIP_FOLLOW.search(a)] + [q]
+    else:
+        return None
+    want = trip.merge(pieces, today)
+    if not want.get("destination"):
+        return {"reply": 'Where are you going, and when? For example: "plan my vacation to India Mar 3 to Mar 24".',
+                "intent": "vacation"}
+    if not want.get("start"):
+        return {"reply": 'Which dates? For example: "Mar 3 to Mar 24", or "Mar 3 for 3 weeks".', "intent": "vacation"}
+    if not want.get("end"):
+        return {"reply": 'When are you back? For example: "to Mar 24", or "for 3 weeks".', "intent": "vacation"}
+    people = want.get("travellers") or 1
+    ticket = want.get("ticket")
+    if ticket and want.get("ticket_total"):
+        ticket = ticket / people
+    p = trip.plan(user, want["destination"], want["start"], want["end"], travellers=people, ticket=ticket,
+                  daily=want.get("daily"), daily_currency=want.get("daily_currency"), today=today)
+    if not p["ok"]:
+        return {"reply": p["message"], "intent": "vacation"}
+    return {"reply": trip.reply(p), "intent": "vacation", "charts": [trip.chart(p)]}
+
+
 def help_text(user, q, today):
     return ("I can answer these straight away:\n" + "\n".join(f"• {s}" for s in SUGGESTIONS)
             + '\n\nAnd log things for you: "spent $20 on gas", "coffee 4.50", "paid $300 on RBC". '
               'Say "undo" to take back the last expense or card payment.\n\n'
+              'Plan a trip: "plan my vacation to India Mar 3 to Mar 24" (then "ticket is $1,450", "budget ₹2000 a day").\n\n'
               'And draw charts: "chart my spending by month", "graph my card usage", "chart my debt payoff".')
 
 
@@ -787,11 +838,17 @@ def too_specific(user, q):
     return any(re.search(rf"\b{re.escape(w)}\b", q) for w in own)
 
 
-def answer(user, question, today=None):
+def answer(user, question, today=None, history=None):
     q = " ".join(str(question or "").lower().split())
-    if not q or len(q) > 140:            # long questions need real reasoning
+    if not q:
         return None
     today = today or timezone.localdate()
+    if len(q) <= 300:
+        trip = vacation(user, q, history, today)
+        if trip:
+            return trip
+    if len(q) > 140:                     # long questions need real reasoning
+        return None
     logged = log_entry(user, question, today)
     if logged:
         return logged

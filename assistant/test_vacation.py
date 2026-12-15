@@ -1,0 +1,102 @@
+from datetime import date
+from decimal import Decimal
+from unittest import mock
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+
+from financial_planner.models import Debt, ExchangeRate, RecurringItem
+from financial_planner.vacation import merge, parse_request, plan
+from .quick import answer
+
+TODAY = date(2026, 12, 15)
+
+
+class TripRequestTests(TestCase):
+    def test_reads_dates_people_fares_and_budgets(self):
+        p = parse_request("plan my vacation to India from Mar 3 to Mar 24", TODAY)
+        self.assertEqual((p["destination"], p["start"], p["end"]), ("india", date(2027, 3, 3), date(2027, 3, 24)))
+        p = parse_request("plan a trip to kerala march 3-24, 2 people, ticket $1450 each", TODAY)
+        self.assertEqual((p["start"], p["end"], p["travellers"], p["ticket"]), (date(2027, 3, 3), date(2027, 3, 24), 2, Decimal("1450")))
+        p = parse_request("vacation to dubai 3rd april for 2 weeks budget 300 aed a day", TODAY)
+        self.assertEqual((p["destination"], p["end"], p["daily"], p["daily_currency"]), ("uae", date(2027, 4, 17), Decimal("300"), "AED"))
+        p = parse_request("plan my vacation to india dec 20 to jan 10, ₹3000 a day", TODAY)
+        self.assertEqual((p["start"], p["end"], p["daily_currency"]), (date(2026, 12, 20), date(2027, 1, 10), "INR"))
+        p = parse_request("me and my wife going to london may 5 to may 20, fares 1,800 total", TODAY)
+        self.assertEqual((p["destination"], p["travellers"], p["ticket"], p["ticket_total"]), ("uk", 2, Decimal("1800"), True))
+        self.assertIsNone(parse_request("plan my vacation to india", TODAY)["start"])
+
+    def test_follow_ups_update_the_plan(self):
+        m = merge(["plan my vacation to india mar 3 to mar 24", "ticket is $1450", "budget ₹2000 a day", "leave mar 5 instead"], TODAY)
+        self.assertEqual((m["start"], m["end"], m["ticket"], m["daily"]), (date(2027, 3, 5), date(2027, 3, 26), Decimal("1450"), Decimal("2000")))
+
+
+@mock.patch("financial_planner.fx._fetch")
+class VacationPlanTests(TestCase):
+    def setUp(self):
+        from financial_planner.citizen_models import CitizenProfile
+        from financial_planner.models import EmergencyFund
+        self.user = get_user_model().objects.create_user(email="vac@example.test", username="vac", password="x-Test-12345")
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=Decimal("4000"), due_day=15, category="income")
+        RecurringItem.objects.create(user=self.user, label="Rent", amount=Decimal("1500"), due_day=1, category="fixed_expense")
+        RecurringItem.objects.create(user=self.user, label="Groceries", amount=Decimal("300"), due_day=10, category="fixed_expense")
+        RecurringItem.objects.create(user=self.user, label="Phone (Rogers)", amount=Decimal("60"), due_day=20, category="fixed_expense")
+        Debt.objects.create(user=self.user, name="Visa", current_balance=Decimal("500"), credit_limit=Decimal("2000"),
+                            annual_interest_rate=Decimal("20"), minimum_payment=Decimal("25"), due_day=28)
+        EmergencyFund.objects.create(user=self.user, target_amount=Decimal("5000"), current_balance=Decimal("6000"))
+        ExchangeRate.objects.create(code="INR", per_cad=Decimal("61.5"))
+        CitizenProfile.objects.create(user=self.user, pr_date=date(2024, 1, 1))
+
+    def test_trip_within_canada(self, _fetch):
+        p = plan(self.user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY)
+        self.assertTrue(p["ok"])
+        self.assertEqual(p["tickets"]["total"], "500.00")                 # usual fare (March isn't busy)
+        self.assertEqual(p["spending"]["cad"], "3570.00")                  # $170 a day × 21
+        self.assertEqual(p["extras"], "407.00")
+        self.assertEqual(p["trip_total"], "4477.00")
+        self.assertEqual([b["label"] for b in p["home"]["bills"]], ["Phone"])     # groceries left out, notes trimmed
+        self.assertEqual([b["label"] for b in p["home"]["left_out"]], ["Groceries"])
+        self.assertEqual(p["home"]["pay_total"], "4000.00")
+        self.assertEqual(p["home"]["short"], "0.00")
+        f = p["funding"]
+        self.assertEqual(Decimal(f["after_trip"]), Decimal(f["at_leave"]) - Decimal("4477.00"))
+        self.assertIsNone(p["citizenship"])                               # in Canada: no days away
+
+    def test_trip_to_india_in_busy_season(self, _fetch):
+        p = plan(self.user, "India", date(2026, 12, 20), date(2027, 1, 10), today=TODAY)
+        self.assertTrue(p["peak"])
+        self.assertEqual(p["tickets"]["per_person"], "2400")
+        self.assertEqual(p["spending"]["total_local"], "52500.00")
+        self.assertEqual(p["spending"]["cad"], "853.66")                   # ₹52,500 at 61.5
+        self.assertEqual(p["citizenship"]["away_days"], 20)
+        self.assertTrue(any("busy season" in t for t in p["suggestions"]))
+        self.assertTrue(any("travel medical insurance" in t for t in p["suggestions"]))
+        mine = plan(self.user, "India", date(2026, 12, 20), date(2027, 1, 10), ticket=Decimal("1450"),
+                    daily=Decimal("2000"), daily_currency="INR", today=TODAY)
+        self.assertEqual((mine["tickets"]["source"], mine["tickets"]["total"]), ("yours", "1450.00"))
+        self.assertEqual(mine["spending"]["source"], "yours")
+        self.assertFalse(plan(self.user, "Atlantis", date(2027, 3, 3), date(2027, 3, 9), today=TODAY)["ok"])
+        self.assertFalse(plan(self.user, "India", date(2027, 3, 9), date(2027, 3, 3), today=TODAY)["ok"])
+
+    def test_aurora_answers_and_follow_ups(self, _fetch):
+        r = answer(self.user, "plan my vacation to India from Mar 3 to Mar 24", today=TODAY)
+        self.assertEqual(r["intent"], "vacation")
+        self.assertIn("Trip to India", r["reply"])
+        self.assertEqual(r["charts"][0]["headline"]["label"], "Trip cost")
+        history = [{"role": "user", "content": "plan my vacation to India from Mar 3 to Mar 24"},
+                   {"role": "assistant", "content": "…"}]
+        r = answer(self.user, "ticket is $1450", today=TODAY, history=history)
+        self.assertIn("Tickets: $1,450 (your quote)", r["reply"])
+        r = answer(self.user, "me and my wife, fares 3000 total", today=TODAY, history=history)
+        self.assertIn("Tickets: $3,000 ($1,500 each", r["reply"])
+        self.assertIn("Which dates", answer(self.user, "plan my vacation to India", today=TODAY)["reply"])
+        # Without a trip being planned, these aren't about a vacation.
+        self.assertNotEqual((answer(self.user, "how much did I spend on travel", today=TODAY) or {}).get("intent"), "vacation")
+
+    def test_the_ai_tool(self, _fetch):
+        from .tools import plan_vacation
+        r = plan_vacation(self.user, "India", "2027-03-03", "2027-03-24")
+        self.assertTrue(r["ok"])
+        self.assertIn("Trip to India", r["plan_text"])
+        self.assertEqual(r["chart"]["kind"], "vacation")
+        self.assertFalse(plan_vacation(self.user, "India", "soon", "later")["ok"])
