@@ -140,7 +140,9 @@ class EmergencyFundView(APIView):
         fund, linked = emergency_fund(user)
         choices = [{"id": i.id, "name": i.name, "kind": i.kind, "currency": i.currency, "linked": i.in_emergency_fund}
                    for i in Investment.objects.filter(user=user, is_active=True, kind__in=FUND_KINDS)]
-        return {**EmergencyFundSerializer(fund).data, "linked": linked, "can_link": choices}
+        from .investments import fund_forecast
+        return {**EmergencyFundSerializer(fund).data, "linked": linked, "can_link": choices,
+                "forecast": fund_forecast(user)}
 
     def get(self, request):
         return Response(self._out(request.user))

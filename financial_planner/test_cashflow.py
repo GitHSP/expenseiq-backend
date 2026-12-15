@@ -295,3 +295,27 @@ class EmergencyFundRateTests(TestCase):
             fund, linked = emergency_fund(user, today=date(2026, 3, 15))
         self.assertEqual(linked[0]["value_cad"], "300.00")             # 3 x 6,250 / 62.5
         self.assertEqual(fund.monthly_contribution, Decimal("100.00"))
+
+
+class EmergencyFundForecastTests(TestCase):
+    def test_the_date_counts_real_deposit_dates_and_the_bonus_paycheque(self):
+        from django.contrib.auth import get_user_model
+        from .investments import fund_forecast
+        from .models import EmergencyFund, Investment
+        user = get_user_model().objects.create_user(email="eff@example.test", username="eff", password="x-Test-12345")
+        RecurringItem.objects.create(user=user, label="Pay", amount=Decimal("1200"), category="income",
+                                     frequency="biweekly", anchor_date=date(2026, 10, 2))     # Apr 2, 16, 30 2027
+        RecurringItem.objects.create(user=user, label="Rent", amount=Decimal("1000"), category="fixed_expense", due_day=1)
+        EmergencyFund.objects.create(user=user, target_amount=Decimal("2000"))
+        Investment.objects.create(user=user, kind="rd", name="Savings", currency="CAD", start_date=date(2026, 12, 4),
+                                  payment=Decimal("100"), payment_frequency="biweekly", rate=Decimal("0"),
+                                  in_emergency_fund=True)
+        f = fund_forecast(user, today=date(2026, 12, 15))
+        # $100 now; 10 deposits to Apr 23 make $1,100, and April's bonus paycheque ($1,200) on Apr 30 fills it.
+        self.assertEqual(f["date"], "2027-04-30")
+        self.assertEqual(Decimal(f["bonus"]), Decimal("1200.00"))
+        self.assertEqual(f["deposits"], 11)
+        self.assertEqual(f["months"], 5)
+
+        EmergencyFund.objects.filter(user=user).update(target_amount=Decimal("50"))
+        self.assertIsNone(fund_forecast(user, today=date(2026, 12, 15)))                 # already full

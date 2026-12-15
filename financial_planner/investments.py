@@ -762,3 +762,56 @@ def savings_worth(user, today=None):
                       "at": money(at), "at_saving": money(saving) if saving else None, "note": note,
                       "return_pct": ret, "return_basis": basis})
     return {"years": list(WORTH_YEARS), "dates": {k: w.isoformat() for k, w in whens.items()}, "items": items}
+
+
+def fund_forecast(user, today=None, years=3):
+    """When the emergency fund reaches its target, walking the real dates forward: the
+    linked accounts' deposits (their Planner payments, or every deposit from the start
+    date), the separate emergency savings transfer, and the bonus paycheque transfers.
+    {"date", "months", "deposits", "bonus"}, or None when it's full or won't get there."""
+    from .models import Investment
+    from .schedule import payments
+    today = today or date.today()
+    fund, linked = emergency_fund(user, today)
+    if fund is None or fund.is_funded:
+        return None
+    end = add_months(today, 12 * years)
+    invs = list(Investment.objects.filter(user=user, is_active=True, in_emergency_fund=True))
+    rec_ids = {i.recurring_item_id for i in invs if i.recurring_item_id}
+    rates = {}
+    if any(i.currency != "CAD" for i in invs):
+        from .fx import current_rates
+        rates = current_rates(user)
+    adds = []                                     # (date, CAD, bonus?)
+    for e in payments(user, end, today, undated="careful"):
+        if e["date"] <= today or e["ticked"] or e["by_card"]:
+            continue                              # today's and paid ones are in the balance
+        kind = e["key"][0] if e["key"] else None
+        rec = e["recurring_item"]
+        if kind == "bonus_pay" or kind == "savings" or (rec is not None and rec.pk in rec_ids):
+            adds.append((e["date"], -e["amount"], kind == "bonus_pay"))
+    # Linked accounts without a Planner payment: their own deposit dates.
+    for inv in invs:
+        if inv.recurring_item_id or inv.kind not in ("rd", "portfolio") or not inv.payment:
+            continue
+        step = STEP_DAYS.get(inv.payment_frequency)
+        last = add_months(inv.start_date, inv.months) if inv.months else end
+        i, d = 0, inv.start_date
+        while d <= min(end, last):
+            if d > today and (not inv.months or d < last):
+                cad = _to_cad(Decimal(inv.payment), inv.currency, rates)
+                if cad:
+                    adds.append((d, cad, False))
+            i += 1
+            d = inv.start_date + timedelta(days=step * i) if step else add_months(inv.start_date, i)
+    adds.sort(key=lambda a: a[0])
+    balance, need = Decimal(fund.current_balance), Decimal(fund.target_amount)
+    n, bonus = 0, Decimal("0.00")
+    for d, amount, is_bonus in adds:
+        balance += amount
+        n += 1
+        bonus += amount if is_bonus else 0
+        if balance >= need:
+            return {"date": d.isoformat(), "months": months_between(today, d) + (1 if d.day > today.day else 0),
+                    "deposits": n, "bonus": str(_money(bonus))}
+    return None
