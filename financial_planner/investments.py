@@ -765,13 +765,18 @@ def savings_worth(user, today=None):
 
 
 def fund_forecast(user, today=None, years=3):
+    """See _fund_forecast: a year ahead first (fast, and usually enough), then `years`."""
+    today = today or date.today()
+    return _fund_forecast(user, today, 1) or (_fund_forecast(user, today, years) if years > 1 else None)
+
+
+def _fund_forecast(user, today, years):
     """When the emergency fund reaches its target, walking the real dates forward: the
     linked accounts' deposits (their Planner payments, or every deposit from the start
     date), the separate emergency savings transfer, and the bonus paycheque transfers.
     {"date", "months", "deposits", "bonus"}, or None when it's full or won't get there."""
     from .models import Investment
     from .schedule import payments
-    today = today or date.today()
     fund, linked = emergency_fund(user, today)
     if fund is None or fund.is_funded:
         return None

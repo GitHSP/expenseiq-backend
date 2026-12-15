@@ -57,8 +57,12 @@ def _shared_rules(user):
     return shared_matchers(user)
 
 
-def _month_figures(user, ym):
+def _month_figures(user, ym, until=None):
+    """A month's income and spending; `until` (a date) stops it at that day, to
+    compare a month so far with the same point of another."""
     start, end = _month_bounds(ym)
+    if until is not None:
+        end = min(end, until)
     from expenses.income_policy import counts_as_income, deposit_class, income_words, is_charge
     from expenses.models import MerchantRule
     from expenses.rules import bill_share, shares_set

@@ -951,6 +951,12 @@ def _investment_brief(inv):
            "started": inv.start_date.isoformat(), "payment": str(inv.payment), "frequency": inv.payment_frequency,
            "paid_by_planner_payment": inv.recurring_item.label if inv.recurring_item_id else None,
            "active": inv.is_active, "summary": s}
+    if inv.kind == "portfolio":
+        out["account_type"] = inv.get_account_type_display() if inv.account_type else None
+        out["in_emergency_fund"] = inv.in_emergency_fund
+        if inv.holdings:
+            from financial_planner.funds import holdings_figures
+            out["holdings"] = holdings_figures(inv.holdings, s.get("value_now"))
     if inv.kind == "insurance" and inv.plan:
         from financial_planner.policy_plan import build_plan
         p = build_plan(inv)
@@ -968,6 +974,43 @@ def _investment_brief(inv):
                                     for y in p["years"]],
             }
     return out
+
+
+def get_emergency_fund(user, **kwargs):
+    """The emergency fund as the Planner shows it: balance, target, what makes it up,
+    the monthly amount and the date it's full by the plan's real deposit dates."""
+    from financial_planner.investments import emergency_fund, fund_forecast
+    fund, linked = emergency_fund(user)
+    if fund is None:
+        return {"ok": True, "message": "No emergency fund set up yet (Planner → Emergency fund)."}
+    out = {"ok": True, "balance": str(fund.current_balance), "target": str(fund.target_amount),
+           "still_needed": str(max(fund.target_amount - fund.current_balance, Decimal("0.00"))),
+           "is_full": fund.is_funded, "monthly_average": str(fund.monthly_contribution),
+           "made_up_of": linked or None,
+           "forecast": fund_forecast(user),
+           "how_it_fills": ("The linked accounts' deposits on their real dates (every 2 weeks = 2 or 3 a month; "
+                            "monthly_average is 26 a year / 12). In a month with a third main paycheque, the Planner "
+                            "moves that bonus paycheque to the fund on its payday, after the month's own payments, "
+                            "until the fund is full. forecast.date is when it's full that way; growth and interest "
+                            "aren't counted.")}
+    return out
+
+
+def get_invest_room(user, **kwargs):
+    """What can go to investing each month after the plan (Invest page)."""
+    from financial_planner.invest_room import build_invest_room
+    r = build_invest_room(user)
+    return {"ok": True, **{k: (str(v) if isinstance(v, Decimal) else v) for k, v in r.items()},
+            "how": ("safe_monthly is the lower of the Planner's next month left over and the statements' left over. "
+                    "Only the regular paycheques count (a third biweekly one is a bonus, bonus_paycheque). "
+                    "General information, never a recommendation of what to buy.")}
+
+
+def get_fund_screener(user, **kwargs):
+    """The funds the user is watching, with figures from their own past weekly prices."""
+    from financial_planner.funds import watchlist
+    w = watchlist(user)
+    return {"ok": True, **w}
 
 
 def get_investments(user, name=None, **kwargs):
@@ -1732,6 +1775,7 @@ TOOL_HANDLERS = {
     "get_exchange_rates": get_exchange_rates,
     "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
     "get_debt_outlook": get_debt_outlook, "get_net_worth": get_net_worth, "get_savings_overview": get_savings_overview,
+    "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -2051,18 +2095,41 @@ TOOL_SCHEMAS = [
             "months": {"type": "integer", "description": "How far back, default 12."}}},
     },
     {
+        "name": "get_emergency_fund",
+        "description": ("The emergency fund: balance, target, still needed, the accounts that make it up, the monthly "
+                        "average, and forecast: the date it's full going by the Planner's real deposit dates and the "
+                        "bonus paycheque transfers. Use it for any emergency fund question."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_invest_room",
+        "description": ("How much is free to invest each month after the plan (the Invest page): the Planner's and the "
+                        "statements' left over, the safe figure, the emergency fund and high-rate debts worth weighing "
+                        "first. General information only: never say what to buy."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_fund_screener",
+        "description": ("The fund screener: funds and stocks the user is watching, each with its past returns (1, 3, 5 "
+                        "years), yearly swings, worst drop, payout yield and a Low/Medium/High risk level measured from "
+                        "past prices. Past data only, never a recommendation."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "get_investments",
         "description": (
             "The user's investments: insurance policies (cash value, surrender value, paid so far, and for policies "
             "with their plan data: projections at each return, age the fund would run out, total premiums, "
-            "statement years), chits, recurring and fixed deposits. Amounts in each one's own currency. "
+            "statement years), chits, recurring and fixed deposits, and investment accounts (e.g. a Wealthsimple "
+            "TFSA: deposits, value, growth, TFSA/FHSA/RRSP room left, and holdings with each fund's target %, price, "
+            "1-year return, payout yield and risk from past prices). Amounts in each one's own currency. "
             "Give name for one."
         ),
         "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "Name or part of it."}}},
     },
     {
         "name": "update_investment_value",
-        "description": "Set a new cash value (insurance) or balance (RD/FD) from a statement or the provider's app, in its own currency.",
+        "description": "Set a new cash value (insurance) or balance (RD/FD/investment account) from a statement or the provider's app, in its own currency.",
         "input_schema": {"type": "object", "properties": {
             "name": {"type": "string"}, "value": {"type": "number"},
             "date": {"type": "string", "description": "YYYY-MM-DD the value is from; defaults to today."}},

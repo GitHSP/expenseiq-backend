@@ -54,7 +54,17 @@ def _partial(user, ym, today):
 # Plain patterns only; anything unclear is left for the AI (or gets a hint).
 
 AMT = r"\$?\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{1,2})?\s?(?:dollars|bucks|cad)?"
-WHEN = r"(?:\s+(today|yesterday|this morning|last night|tonight))?"
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december")
+_WEEKDAY = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?"
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+WHEN = (r"(?:\s+(today|yesterday|this morning|last night|tonight"
+        rf"|(?:on\s+|last\s+)?{_WEEKDAY}"
+        rf"|(?:on\s+)?{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?"
+        rf"|(?:on\s+)?(?:the\s+)?\d{{1,2}}(?:st|nd|rd|th)\s+(?:of\s+)?{_MONTH}"
+        r"|on\s+the\s+\d{1,2}(?:st|nd|rd|th)?"
+        r"|(?:\d{1,2}|a|one|two|three|four|five|six) days? ago))?")
 CHAT_NOTE = "Added in Aurora chat"
 FILLER = re.compile(r"^(?:a|an|the|some|my)\s+", re.I)
 
@@ -83,7 +93,49 @@ def _amount(whole, cents):
 
 
 def _day(word, today):
-    return today - timedelta(days=1) if word in ("yesterday", "last night") else today
+    """The date a logged entry is for: today, yesterday, "on monday" / "last friday" (the
+    latest one before today), "on dec 3" / "3rd of december" / "on the 3rd" (the latest
+    one not after today), "2 days ago"."""
+    w = (word or "").lower().strip()
+    if not w or w in ("today", "this morning", "tonight"):
+        return today
+    if w in ("yesterday", "last night"):
+        return today - timedelta(days=1)
+    m = re.fullmatch(r"(\d{1,2}|a|one|two|three|four|five|six) days? ago", w)
+    if m:
+        n = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}.get(m.group(1)) or int(m.group(1))
+        return today - timedelta(days=n)
+    w = re.sub(r"^(on|last)\s+", "", w)
+    day_names = [d for d in DAYS if d.startswith(w[:3])]
+    if day_names and not re.search(r"\d", w):
+        back = (today.weekday() - DAYS.index(day_names[0])) % 7 or 7
+        return today - timedelta(days=back)
+    m = (re.fullmatch(r"([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?", w)
+         or re.fullmatch(r"(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\s+(?:of\s+)?([a-z]+)", w))
+    if m:
+        a, b = m.groups()
+        name, num = (a, b) if not a.isdigit() else (b, a)
+        month = next((i for i, n in enumerate(MONTHS, 1) if n.startswith(name[:3])), None)
+        if month:
+            for year in (today.year, today.year - 1):
+                try:
+                    d = date(year, month, int(num))
+                except ValueError:
+                    return today
+                if d <= today:
+                    return d
+    m = re.fullmatch(r"the\s+(\d{1,2})(?:st|nd|rd|th)?", w)
+    if m:
+        d, n = today, int(m.group(1))
+        for _ in range(2):
+            try:
+                c = d.replace(day=n)
+            except ValueError:
+                c = None
+            if c and c <= today:
+                return c
+            d = d.replace(day=1) - timedelta(days=1)
+    return today
 
 
 def _title(text):
@@ -127,6 +179,9 @@ def _add_expense(user, title, amount, day, today):
             "actions": [{"tool": "add_expense", "input": {"title": title, "amount": str(amount)}, "message": msg}]}
 
 
+CHAT_PAYMENT = "Paid by Aurora chat"
+
+
 def _pay_debt(user, debt, amount, today):
     from activity.context import activity_context
     from financial_planner.models import ChecklistItem
@@ -146,6 +201,11 @@ def _pay_debt(user, debt, amount, today):
                 debt.is_active = False
                 debt.paid_off_date = today
             debt.save()
+        # What "undo" needs to put it back.
+        from activity.context import log_activity
+        log_activity(user, "debt", "chat_paid", debt.name, object_id=debt.pk,
+                     details={"note": CHAT_PAYMENT, "amount": str(amount), "before": str(before),
+                              "item": item.pk if ticked else None})
         recalculate_avalanche_order(user)
         sync_current_month(user)
     debt.refresh_from_db()
@@ -154,7 +214,39 @@ def _pay_debt(user, debt, amount, today):
         msg += " Paid off. Well done!"
     elif ticked:
         msg += " This month's checklist is ticked too."
-    return {"reply": msg + " To change it, edit the balance in Planner → Debts.", "intent": "log_payment",
+    return {"reply": msg + ' Wrong? Say "undo".', "intent": "log_payment",
+            "actions": [{"tool": "update_debt", "input": {"name": debt.name}, "message": msg}]}
+
+
+def _undo_payment(user, log):
+    """Take back a card payment recorded in chat: the balance goes back up by what
+    was paid, and this month's checklist line is unticked again."""
+    from activity.context import activity_context, log_activity
+    from financial_planner.models import ChecklistItem, Debt
+    from financial_planner.services import recalculate_avalanche_order, sync_current_month
+    d = log.details or {}
+    debt = Debt.objects.filter(user=user, pk=log.object_id).first()
+    if debt is None:
+        return {"reply": "That card or loan isn't in your Planner any more, so there's nothing to undo.", "intent": "undo"}
+    amount = Decimal(d.get("amount") or 0)
+    with activity_context(source="assistant", reason="Undid a payment made in Aurora chat"):
+        if d.get("item"):
+            item = ChecklistItem.objects.filter(pk=d["item"], monthly_plan__user=user, is_completed=True).first()
+            if item:
+                item.is_completed, item.completed_at, item.paid_amount, item.balance_adjusted = False, None, None, True
+                item.save()
+        debt.current_balance += amount
+        if not debt.is_active and debt.current_balance > 0:
+            debt.is_active, debt.paid_off_date = True, None
+        debt.save()
+        log.action = "chat_undone"                 # can't be undone twice
+        log.save(update_fields=["action"])
+        recalculate_avalanche_order(user)
+        sync_current_month(user)
+    msg = f"Took back the {money(amount)} payment on {debt.name}. Balance is {money(debt.current_balance)} again."
+    if d.get("item"):
+        msg += " This month's checklist line is unticked."
+    return {"reply": msg, "intent": "undo",
             "actions": [{"tool": "update_debt", "input": {"name": debt.name}, "message": msg}]}
 
 
@@ -163,14 +255,19 @@ def log_entry(user, text, today):
     t = " ".join(str(text).strip().rstrip(".!").split())
     low = t.lower()
 
-    if re.fullmatch(r"(undo|remove|delete)( that| it| the last one)?", low):
+    if re.fullmatch(r"(undo|remove|delete)( that| it| the last one| the payment| that payment)?", low):
         from activity.context import activity_context
+        from activity.models import ActivityLog
         from expenses.models import Expense
-        last = Expense.objects.filter(user=user, notes=CHAT_NOTE,
-                                      created_at__gte=timezone.now() - timedelta(hours=1)).order_by("-created_at").first()
+        hour_ago = timezone.now() - timedelta(hours=1)
+        last = Expense.objects.filter(user=user, notes=CHAT_NOTE, created_at__gte=hour_ago).order_by("-created_at").first()
+        paid = ActivityLog.objects.filter(user=user, area="debt", action="chat_paid",
+                                          created_at__gte=hour_ago).order_by("-created_at").first()
+        if paid and (not last or paid.created_at > last.created_at):
+            return _undo_payment(user, paid)
         if not last:
             return {"reply": "There's nothing added in this chat in the last hour to undo. "
-                             "Card payments are changed in Planner → Debts.", "intent": "undo"}
+                             "Older changes are made on the Expenses page or in Planner → Debts.", "intent": "undo"}
         with activity_context(source="assistant"):
             last.delete()
         msg = f"Removed {last.title} ({money(last.amount)})."
@@ -298,6 +395,18 @@ def left_to_spend(user, q, today):
 
 def extra(user, q, today):
     from financial_planner.outlook import build_outlook
+    from financial_planner.usage_plan import card_status, get_strategy
+    if get_strategy(user) == "usage":
+        # On the card plan the extra goes where the Planner's card payments put it.
+        cs = card_status(user, today)
+        rows = [p for p in cs.get("planner_payments") or [] if Decimal(str(p["left"])) > 0]
+        target = cs.get("this_month_target")
+        head = f"You're on the card plan (cards under {target}% this month)" if target else "You're on the card plan"
+        if not rows:
+            return head + ". This month's card payments in the Planner are all paid. Nice!"
+        return (head + ". Still to pay this month: " + ", ".join(
+            f"{p['name']} {money(p['left'])}" for p in rows)
+            + ". The Planner splits it so the fullest cards come down first.")
     o = build_outlook(user, today=today)
     if not o["has_debts"]:
         return "You have no debts to pay extra on."
@@ -347,14 +456,15 @@ def recurring(user, q, today):
 def goals(user, q, today):
     from financial_planner.models import SavingsGoal
     gs = list(SavingsGoal.objects.filter(user=user))
+    fund_line = emergency_fund(user, q, today, short=True)
     if not gs:
-        return "You don't have any savings goals yet. Add one in Planner → Savings."
-    lines = []
+        return (fund_line + "\n\n" if fund_line else "") + "You don't have any other savings goals. Add one in Planner → Savings."
+    lines = [fund_line] if fund_line else []
     for g in gs:
         pct = min(g.saved / g.target * 100, 100) if g.target else 0
         lines.append(f"• {g.name}: {money(g.saved)} of {money(g.target)} ({pct:.0f}%)"
                      + (f", by {g.target_date:%b %Y}" if g.target_date else ""))
-    return "Your savings goals:\n" + "\n".join(lines)
+    return "Your savings:\n" + "\n".join(lines)
 
 
 def net_worth(user, q, today):
@@ -369,10 +479,20 @@ def net_worth(user, q, today):
     inv = {}
     for i in Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"):
         inv[i.currency] = inv.get(i.currency, D0) + Decimal(str(summarize(i)["worth"] or 0))
-    cad = banks + inv.pop("CAD", D0) - debts
-    other = " plus " + ", ".join(f"{c} {v:,.0f} in investments" for c, v in inv.items()) if inv else ""
-    return (f"Bank balances {money(banks)}, debts {money(debts)}: {money(cad)} in CAD{other}. "
-            f"The Invest page converts it all to one total.")
+    from financial_planner.fx import current_rates
+    from financial_planner.investments import _to_cad
+    rates = current_rates(user) if any(c != "CAD" for c in inv) else {}
+    invest_cad, missing = D0, []
+    for c, v in inv.items():
+        conv = _to_cad(v, c, rates)
+        if conv is None:
+            missing.append(f"{c} {v:,.0f}")
+        else:
+            invest_cad += conv
+    total = banks + invest_cad - debts
+    return (f"Your net worth is about {money(total)}: bank balances {money(banks)} plus investments "
+            f"{money(invest_cad)} (in CAD at today's rates), minus debts {money(debts)}."
+            + (f" Not counted (no exchange rate yet): {', '.join(missing)}." if missing else ""))
 
 
 def interest(user, q, today):
@@ -412,6 +532,134 @@ def credit_score(user, q, today):
             + (", so these help most:" if soon else ".") + tip)
 
 
+def emergency_fund(user, q, today, short=False):
+    """The fund, and the date it's full going by the plan's real deposit dates
+    (financial_planner.investments.fund_forecast)."""
+    from financial_planner.investments import emergency_fund as fund_of, fund_forecast
+    fund, linked = fund_of(user, today)
+    if fund is None:
+        return "" if short else "You haven't set up an emergency fund. Add a target in Planner → Emergency fund."
+    pct = fund.current_balance / fund.target_amount * 100 if fund.target_amount else 0
+    head = f"Emergency fund: {money(fund.current_balance)} of {money(fund.target_amount)} ({pct:.0f}%)"
+    if fund.is_funded:
+        return f"• {head}. It's full!" if short else f"{head}. It's full. Well done!"
+    f = fund_forecast(user, today)
+    when = ""
+    if f:
+        d = date.fromisoformat(f["date"])
+        when = f", full around {d:%b} {d.day}, {d.year}"
+    if short:
+        return f"• {head}{when}"
+    parts = [head + (when + "." if f else ".")]
+    if linked:
+        parts.append("Made up of " + ", ".join(l["name"] for l in linked) + ".")
+    if f:
+        parts.append(f"That's {f['deposits']} deposits on their real dates"
+                     + (f", including {money(f['bonus'])} from bonus paycheques" if Decimal(f["bonus"]) else "")
+                     + ". Growth and interest aren't counted.")
+    elif fund.monthly_contribution:
+        parts.append(f"About {money(fund.monthly_contribution)} a month goes in.")
+    else:
+        parts.append("Nothing is set to go into it yet.")
+    return " ".join(parts)
+
+
+def invest_room(user, q, today):
+    from financial_planner.invest_room import build_invest_room
+    r = build_invest_room(user, today)
+    safe = Decimal(str(r["safe_monthly"]))
+    text = (f"About {money(safe)} a month is free to invest after your plan" if safe > 0
+            else "Nothing is free to invest after your plan right now")
+    text += f" (the lower of your Planner, {money(r['by_plan']['left'])} left"
+    if r.get("by_statements"):
+        text += f", and your statements, {money(r['by_statements']['left'])} left"
+    text += ")."
+    if r.get("bonus_paycheque"):
+        text += f" Next month's extra paycheque ({money(r['bonus_paycheque'])}) isn't counted; it's a bonus."
+    first = {"fund": "fill the emergency fund", "debts": "pay down high-rate debt"}
+    if r.get("weigh_first"):
+        text += " Worth weighing first: " + " and ".join(first.get(w, w) for w in r["weigh_first"]) + "."
+    return text + " General information only, not investment advice."
+
+
+def owed(user, q, today):
+    from financial_planner.models import Debt
+    debts = sorted(Debt.objects.filter(user=user, is_active=True, current_balance__gt=0),
+                   key=lambda d: -d.current_balance)
+    if not debts:
+        return "You don't owe anything in your Planner. Debt-free!"
+    total = sum((d.current_balance for d in debts), D0)
+    cards = [d for d in debts if d.debt_type == "credit_card"]
+    lines = [f"• {d.name}: {money(d.current_balance)}" + (f" at {d.annual_interest_rate.normalize()}%" if d.annual_interest_rate else "")
+             for d in debts]
+    text = f"You owe {money(total)} across {len(debts)} debt{'s' * (len(debts) != 1)}"
+    if cards and len(cards) != len(debts):
+        text += f" ({money(sum((d.current_balance for d in cards), D0))} on cards)"
+    return text + ":\n" + "\n".join(lines)
+
+
+def _period(q, today):
+    """(from, to, label) for "today", "this week" (from Monday), "this month",
+    "last month", "last week"; this week when none is named."""
+    if "today" in q:
+        return today, today, "today"
+    if "last week" in q:
+        start = today - timedelta(days=today.weekday() + 7)
+        return start, start + timedelta(days=6), "last week"
+    if "last month" in q:
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end, f"in {end:%B}"
+    if "month" in q:
+        return today.replace(day=1), today, "this month"
+    return today - timedelta(days=today.weekday()), today, "this week"
+
+
+def biggest(user, q, today):
+    from .insights import search_transactions
+    start, end, label = _period(q, today)
+    r = search_transactions(user, date_from=start.isoformat(), date_to=end.isoformat(), limit=100)
+    rows = [t for t in r.get("transactions") or [] if Decimal(t["amount"]) < 0]
+    if not rows:
+        return f"I don't see any spending {label} yet (from your statements and what you've added)."
+    rows.sort(key=lambda t: Decimal(t["amount"]))
+    top = rows[0]
+    d = date.fromisoformat(top["date"])
+    text = (f"Your biggest expense {label} was {top['title']}: {money(-Decimal(top['amount']))} on {d:%a %b} {d.day}"
+            + (f" ({top['account']})" if top.get("account") else "") + ".")
+    if len(rows) > 1:
+        text += " Next: " + ", ".join(f"{t['title']} {money(-Decimal(t['amount']))}" for t in rows[1:3]) + "."
+    return text
+
+
+COMPARE = re.compile(r"(this month).*(last month)|(last month).*(this month)|(vs|versus|than|compared? (to|with)) last month")
+
+
+def compare_months(user, q, today):
+    """This month so far against last month, and against last month to the same day."""
+    from .advisor import _month_figures
+    this_ym = f"{today:%Y-%m}"
+    last_end = today.replace(day=1) - timedelta(days=1)
+    last_ym = f"{last_end:%Y-%m}"
+    now, before = _month_figures(user, this_ym), _month_figures(user, last_ym)
+    if not before["spent"] and not now["spent"]:
+        return "I don't have statements for this month or last month yet."
+    text = (f"This month so far you've spent {money(now['spent'])}; last month ({last_end:%B}) you spent "
+            f"{money(before['spent'])} in all{_partial(user, this_ym, today)}.")
+    # Same point last month: day 1 to today's day.
+    same_day = last_end.replace(day=min(today.day, last_end.day))
+    then = _month_figures(user, last_ym, until=same_day)["spent"]
+    if then:
+        diff = now["spent"] - then
+        text += (f" By the {same_day.day}{'th' if 10 <= same_day.day % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(same_day.day % 10, 'th')}"
+                 f" of last month you'd spent about {money(then)}, so you're {money(abs(diff))} "
+                 f"{'ahead of' if diff > 0 else 'behind'} that pace.")
+    cats = sorted(((c, v - before["categories"].get(c, D0)) for c, v in now["categories"].items()), key=lambda kv: -kv[1])
+    ups = [f"{c} +{money(v)}" for c, v in cats[:2] if v > 0]
+    if ups:
+        text += " Up most against last month's total: " + ", ".join(ups) + "."
+    return text
+
+
 def help_text(user, q, today):
     return ("I can answer these straight away:\n" + "\n".join(f"• {s}" for s in SUGGESTIONS)
             + '\n\nAnd log things for you: "spent $20 on gas", "coffee 4.50", "paid $300 on RBC". '
@@ -420,7 +668,11 @@ def help_text(user, q, today):
 
 # First match wins, so the more specific questions come first.
 INTENTS = [
+    (r"emergency", emergency_fund),
+    (r"afford to invest|(can|should) i invest|how much (can|could) i invest|free to invest|room to invest", invest_room),
     (r"debt[- ]?free|pay(ing)? (it all |everything )?off|out of debt|when .*(done|free)", debt_free),
+    (r"(biggest|largest|most expensive|highest) (expense|purchase|spend|transaction|thing|buy|bill)", biggest),
+    (r"how much (do|did) i owe|\bi owe\b|total (debt|owed|i owe)|how much debt|what do i owe", owed),
     (r"credit score|utili[sz]ation|30 ?%|statement date|report", credit_score),
     (r"which (card|debt)|(where|what).*(extra|put|pay first)|pay first|avalanche", extra),
     (r"recurring|planned (payments?|bills?|expenses?|costs?)|(monthly|regular|fixed) (bills|payments|costs|expenses)", recurring),
@@ -465,6 +717,10 @@ def _own_names(user):
     return words
 
 
+def _own_names_in(user, q):
+    return any(re.search(rf"\b{re.escape(w)}\b", q) for w in _own_names(user))
+
+
 def too_specific(user, q):
     if len(q.split()) > 14 or SPECIFIC.search(q):
         return True
@@ -480,6 +736,8 @@ def answer(user, question, today=None):
     logged = log_entry(user, question, today)
     if logged:
         return logged
+    if COMPARE.search(q) and not _own_names_in(user, q):
+        return {"reply": compare_months(user, q, today), "intent": "compare_months"}
     if too_specific(user, q):
         return None
     for pattern, fn in INTENTS:

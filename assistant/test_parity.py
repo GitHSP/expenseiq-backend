@@ -177,3 +177,30 @@ class HandSetBalanceTests(TestCase):
                 card.current_balance = D("1000") - item.amount   # typed in, payment already off
                 card.save()
             self.assertEqual(projected_balances(user, today)[card.id], D("1000") - item.amount)
+
+
+class NewToolsMatchThePagesTests(TestCase):
+    """The emergency fund, afford-to-invest and fund screener tools give what the pages show."""
+
+    def test_same_numbers(self):
+        from financial_planner.models import EmergencyFund
+        from .tools import get_emergency_fund, get_fund_screener, get_invest_room
+        user = get_user_model().objects.create_user(email="nt@example.test", username="nt", password="x-Test-12345")
+        api = APIClient()
+        api.force_authenticate(user)
+        RecurringItem.objects.create(user=user, label="Pay", amount=D("2000"), category="income",
+                                     frequency="biweekly", anchor_date=date(2026, 1, 2))
+        RecurringItem.objects.create(user=user, label="Rent", amount=D("1200"), due_day=1, category="fixed_expense")
+        EmergencyFund.objects.create(user=user, target_amount=D("3000"))
+        Investment.objects.create(user=user, kind="portfolio", name="TFSA", currency="CAD", start_date=date(2026, 1, 2),
+                                  payment=D("60"), payment_frequency="biweekly", in_emergency_fund=True,
+                                  holdings=[{"symbol": "XBB.TRT", "target": 100}])
+        page = api.get("/api/fp/emergency-fund/").data
+        tool = get_emergency_fund(user)
+        self.assertEqual(tool["forecast"], page["forecast"])
+        self.assertEqual(D(tool["balance"]), D(page["current_balance"]))
+        self.assertEqual(D(get_invest_room(user)["safe_monthly"]), D(api.get("/api/fp/invest-room/").data["safe_monthly"]))
+        self.assertEqual(get_fund_screener(user)["funds"], api.get("/api/fp/funds/").data["funds"])
+        from .tools import get_investments
+        inv = get_investments(user, name="TFSA")["investments"][0]
+        self.assertEqual(inv["holdings"]["rows"][0]["symbol"], "XBB.TRT")

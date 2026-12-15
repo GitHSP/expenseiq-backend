@@ -214,3 +214,132 @@ class AskProperlyTests(TestCase):
             r = c.post("/api/assistant/chat/", {**q, "force_ai": True}, format="json")
         self.assertEqual(r.data["reply"], "Here's the full picture.")
         self.assertNotIn("quick", r.data)
+
+
+class NewQuickAnswerTests(TestCase):
+    """What you owe, the biggest expense, this month vs last, the emergency fund date,
+    what's free to invest, and the card plan's extra."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="nq@example.test", username="nq", password="x-Test-12345")
+        self.today = date(2026, 3, 10)                                   # a Tuesday
+        Debt.objects.create(user=self.user, name="Card", debt_type="credit_card", current_balance=Decimal("1000"),
+                            credit_limit=Decimal("2000"), annual_interest_rate=Decimal("24"), minimum_payment=Decimal("40"), due_day=12)
+        Debt.objects.create(user=self.user, name="Loan", debt_type="loan", current_balance=Decimal("3000"),
+                            annual_interest_rate=Decimal("8"), minimum_payment=Decimal("100"), due_day=20)
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=Decimal("3000"), due_day=1, category="income")
+        RecurringItem.objects.create(user=self.user, label="Rent", amount=Decimal("1500"), due_day=1, category="fixed_expense")
+        for title, amount, day in (("Groceries", "80", 9), ("Shoes", "120", 10), ("Coffee", "5", 9), ("Old TV", "900", 2)):
+            Expense.objects.create(user=self.user, title=title, amount=Decimal(amount), category="Other",
+                                   date=date(2026, 3, day))
+
+    def ask(self, q):
+        return answer(self.user, q, today=self.today)
+
+    def test_owed(self):
+        r = self.ask("How much do I owe?")
+        self.assertEqual(r["intent"], "owed")
+        self.assertIn("You owe $4,000.00 across 2 debts ($1,000.00 on cards)", r["reply"])
+        self.assertTrue(r["reply"].index("Loan") < r["reply"].index("Card"))          # biggest first
+
+    def test_biggest_expense_this_week(self):
+        r = self.ask("what's my biggest expense this week")
+        self.assertEqual(r["intent"], "biggest")
+        self.assertIn("Shoes: $120.00", r["reply"])                 # the TV on Mar 2 was last week
+        self.assertIn("Old TV: $900.00", self.ask("biggest expense this month")["reply"])
+
+    def test_this_month_vs_last_month(self):
+        Expense.objects.create(user=self.user, title="Feb thing", amount=Decimal("400"), category="Other",
+                               date=date(2026, 2, 5))
+        Expense.objects.create(user=self.user, title="Late Feb", amount=Decimal("600"), category="Other",
+                               date=date(2026, 2, 20))
+        r = self.ask("how is this month vs last month?")
+        self.assertEqual(r["intent"], "compare_months")
+        self.assertIn("$1,105.00", r["reply"])                     # this month so far
+        self.assertIn("$1,000.00 in all", r["reply"])              # February
+        self.assertIn("about $400.00", r["reply"])                  # Feb 1-10
+        self.assertIn("ahead of that pace", r["reply"])
+
+    def test_emergency_fund_date_and_invest_room(self):
+        from financial_planner.models import EmergencyFund, Investment
+        EmergencyFund.objects.create(user=self.user, target_amount=Decimal("1000"))
+        Investment.objects.create(user=self.user, kind="rd", name="Saver", currency="CAD", start_date=date(2026, 3, 6),
+                                  payment=Decimal("100"), payment_frequency="biweekly", rate=Decimal("0"),
+                                  in_emergency_fund=True)
+        r = self.ask("When is my emergency fund full?")
+        self.assertEqual(r["intent"], "emergency_fund")
+        # $100 now; 9 more every 2 weeks from Mar 20: the 9th is Jul 10.
+        self.assertIn("$100.00 of $1,000.00 (10%), full around Jul 10, 2026", r["reply"])
+        self.assertIn("Made up of Saver", r["reply"])
+        self.assertIn("Emergency fund:", self.ask("how are my savings goals")["reply"])
+        r = self.ask("how much can I afford to invest?")
+        self.assertEqual(r["intent"], "invest_room")
+        self.assertIn("not investment advice", r["reply"])
+
+    def test_extra_follows_the_card_plan(self):
+        from financial_planner.usage_plan import set_strategy
+        set_strategy(self.user, "usage")
+        r = self.ask("Which card should get the extra?")
+        self.assertEqual(r["intent"], "extra")
+        self.assertIn("card plan", r["reply"])
+        self.assertNotIn("Highest rate first", r["reply"])
+
+
+class ChatDatesAndUndoTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="cd@example.test", username="cd", password="x-Test-12345")
+        self.today = date(2026, 3, 10)                                   # a Tuesday
+        self.visa = Debt.objects.create(user=self.user, name="RBC Visa 7K", current_balance=Decimal("1000"),
+                                        annual_interest_rate=Decimal("20"), minimum_payment=Decimal("40"))
+
+    def ask(self, q):
+        return answer(self.user, q, today=self.today)
+
+    def day_of(self, q):
+        self.ask(q)
+        return Expense.objects.filter(user=self.user).order_by("-id").first().date
+
+    def test_more_dates(self):
+        self.assertEqual(self.day_of("coffee 4.50 on monday"), date(2026, 3, 9))
+        self.assertEqual(self.day_of("spent 20 on gas last friday"), date(2026, 3, 6))
+        self.assertEqual(self.day_of("lunch 12 on tuesday"), date(2026, 3, 3))        # today is Tuesday: last week's
+        self.assertEqual(self.day_of("spent 30 on groceries on mar 2"), date(2026, 3, 2))
+        self.assertEqual(self.day_of("bought shoes for $60 on dec 20"), date(2025, 12, 20))   # not in the future
+        self.assertEqual(self.day_of("$15 for laundry 3 days ago"), date(2026, 3, 7))
+        self.assertEqual(self.day_of("parking 8 on the 1st"), date(2026, 3, 1))
+        self.assertEqual(self.day_of("snack 3 on the 25th"), date(2026, 2, 25))
+        self.assertEqual(self.day_of("tea 2 on 4th of march"), date(2026, 3, 4))
+
+    def test_undo_a_card_payment(self):
+        from financial_planner.services import get_or_create_month_plan
+        get_or_create_month_plan(self.user, 2026, 3)
+        r = self.ask("paid $300 on rbc 7k")
+        self.assertIn('Say "undo"', r["reply"])
+        self.visa.refresh_from_db()
+        self.assertEqual(self.visa.current_balance, Decimal("700"))
+        r = self.ask("undo")
+        self.assertEqual(r["intent"], "undo")
+        self.assertIn("Took back the $300.00 payment on RBC Visa 7K", r["reply"])
+        self.visa.refresh_from_db()
+        self.assertEqual(self.visa.current_balance, Decimal("1000"))
+        self.assertIn("nothing", self.ask("undo")["reply"])                 # not twice
+
+    def test_undo_a_payoff_reopens_the_debt(self):
+        self.ask("paid $1,000 on rbc 7k")
+        self.visa.refresh_from_db()
+        self.assertFalse(self.visa.is_active)
+        self.ask("undo")
+        self.visa.refresh_from_db()
+        self.assertTrue(self.visa.is_active)
+        self.assertEqual(self.visa.current_balance, Decimal("1000"))
+
+    def test_undo_takes_the_latest_of_expense_and_payment(self):
+        self.ask("paid $100 on rbc 7k")
+        self.ask("coffee 4")
+        self.ask("undo")                                        # the coffee
+        self.assertFalse(Expense.objects.filter(user=self.user, title="Coffee").exists())
+        self.visa.refresh_from_db()
+        self.assertEqual(self.visa.current_balance, Decimal("900"))
+        self.ask("undo")                                        # then the payment
+        self.visa.refresh_from_db()
+        self.assertEqual(self.visa.current_balance, Decimal("1000"))
