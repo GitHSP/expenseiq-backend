@@ -39,3 +39,13 @@ class InvestRoomTests(TestCase):
         r = self.api.get("/api/fp/invest-room/").data
         self.assertEqual(r["weigh_first"], [])
         self.assertEqual(r["high_rate_debt"], "0.00")
+
+    def test_a_third_biweekly_paycheque_is_not_counted(self):
+        from datetime import date
+        from .invest_room import build_invest_room
+        RecurringItem.objects.filter(user=self.user, label="Pay").update(
+            amount=1500, frequency="biweekly", due_day=None, anchor_date=date(2027, 1, 1))
+        # January 2027 has paydays on the 1st, 15th and 29th: only two are counted.
+        r = build_invest_room(self.user, today=date(2026, 12, 15))
+        self.assertEqual(Decimal(r["income"]), Decimal("3000.00"))
+        self.assertEqual(Decimal(r["bonus_paycheque"]), Decimal("1500.00"))

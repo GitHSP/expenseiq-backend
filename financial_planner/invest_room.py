@@ -31,7 +31,9 @@ def build_invest_room(user, today=None):
 
     today = today or timezone.localdate()
     nxt = preview_next_month(user, today)
-    income = Decimal(nxt["income_total"])
+    # Only the paycheques that come every month: a third biweekly one is a bonus.
+    bonus_pay = Decimal(nxt.get("extra_paycheques") or 0)
+    income = Decimal(nxt["income_total"]) - bonus_pay
     debt_rows = [r for r in nxt["payments"] if r["category"] in ("debt_min", "debt_extra")]
     debts_pay = sum((Decimal(r["amount"]) for r in debt_rows), D0)
     other_rows = [r for r in nxt["payments"] if r["category"] not in ("debt_min", "debt_extra")]
@@ -80,6 +82,7 @@ def build_invest_room(user, today=None):
         "as_of": today.isoformat(),
         "month": f"{nxt['year']}-{nxt['month']:02d}",
         "income": _money(income),
+        "bonus_paycheque": _money(bonus_pay) if bonus_pay else None,
         "by_plan": {"bills": _money(bills), "savings": _money(savings), "debt_payments": _money(debts_pay),
                     "debt_extra": _money(extra), "left": _money(by_plan_left)},
         "by_statements": by_statements,

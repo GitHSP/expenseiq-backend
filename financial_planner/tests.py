@@ -348,6 +348,36 @@ class RecurringFrequencyTests(TestCase):
         self.assertFalse(plan.checklist_items.filter(category="income").exists())
 
 
+    def test_bonus_paycheque_goes_to_the_emergency_fund(self):
+        from financial_planner.models import EmergencyFund
+        from financial_planner.services import get_or_create_month_plan, toggle_checklist_item
+        self.add(label="Job pay", amount="1200", frequency="biweekly", anchor_date="2026-10-02")
+        fund = EmergencyFund.objects.create(user=self.user, current_balance=300, target_amount=1000,
+                                            monthly_contribution=0)
+
+        def plan_for(month):
+            p = get_or_create_month_plan(self.user, 2026, month)
+            return p[0] if isinstance(p, tuple) else p
+
+        # October has paydays on the 2nd, 16th and 30th: the 30th's pay goes to the fund,
+        # up to what it still needs (700 of the 1,200).
+        bonus = plan_for(10).checklist_items.get(label__startswith="Emergency fund — bonus paycheque")
+        self.assertEqual((bonus.amount, bonus.due_day, bonus.category), (Decimal("700.00"), 30, "savings"))
+        self.assertIn("Oct 30", bonus.label)
+        self.assertFalse(plan_for(11).checklist_items.filter(label__startswith="Emergency fund — bonus").exists())
+
+        # Ticking it fills the fund; refreshing keeps the ticked one and adds no other.
+        toggle_checklist_item(bonus)
+        fund.refresh_from_db()
+        self.assertEqual(fund.current_balance, Decimal("1000.00"))
+        self.assertEqual(plan_for(10).checklist_items.filter(label__startswith="Emergency fund — bonus").count(), 1)
+
+        # A full fund: the bonus is left over again (it goes to the debts' extra, as before).
+        from financial_planner.services import _desired_items
+        desired, _ = _desired_items(self.user, 2027, 1)
+        self.assertFalse(any(k[0] == "bonus_pay" for k, _ in desired))
+
+
 class RecurringPaysDebtTests(TestCase):
     """A recurring payment linked to a debt is that debt's payment: listed once,
     counted once, and ticking it lowers the balance (in rupees for an INR loan)."""

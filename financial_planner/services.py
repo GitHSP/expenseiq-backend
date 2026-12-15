@@ -143,6 +143,9 @@ def paydays(rec, year, month):
     return out
 
 
+BONUS_PAY_LABEL = "Emergency fund — bonus paycheque"
+
+
 def _generated_key(item):
     """Identify which source a checklist item was generated from (None = manual)."""
     if item.recurring_item_id:
@@ -150,6 +153,8 @@ def _generated_key(item):
             return ("recurring", item.recurring_item_id, item.due_day)     # one per payday
         return ("recurring", item.recurring_item_id)
     if item.category == "savings":
+        if item.label.startswith(BONUS_PAY_LABEL):
+            return ("bonus_pay", item.due_day)                               # one per bonus payday
         return ("savings",)
     if item.category in GENERATED_DEBT_CATEGORIES and item.linked_debt_id:
         return (item.category, item.linked_debt_id)
@@ -333,6 +338,20 @@ def _desired_items(user, year=None, month=None, balances=None):
                             else f"{debt.name} payment ($50 below statement)")
             row["original_amount"], row["original_currency"] = None, ""
 
+    # A bonus paycheque (the third biweekly one) goes to the emergency fund on its
+    # payday until the fund is full; then it's part of what's left over, as before.
+    if fund and year and month:
+        room = max(fund.target_amount - fund.current_balance, Decimal("0.00"))
+        for day, amount in extra_paycheques(user, desired):
+            put = min(amount, room)
+            if put <= 0:
+                break
+            room -= put
+            desired.append((("bonus_pay", day), dict(
+                label=f"{BONUS_PAY_LABEL} ({date(year, month, day):%b} {day})",
+                amount=put, due_day=day, category="savings", is_auto_debit=False,
+            )))
+
     # Whatever is left after every planned payment goes to the avalanche target.
     income = sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
     outgoing = sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00"))
@@ -389,6 +408,23 @@ def _desired_items(user, year=None, month=None, balances=None):
     return desired, top_debt
 
 
+def extra_paycheques(user, desired):
+    """The paycheques past the regular 2 a month (biweekly) or 4 (weekly) in a month's
+    items: [(day, amount CAD)]. A bonus a couple of months a year, not planned on
+    (outlook.PAY_PER_MONTH)."""
+    from .models import RecurringItem
+    from .outlook import PAY_PER_MONTH
+    regular = dict(RecurringItem.objects.filter(user=user, category="income", frequency__in=PAY_PER_MONTH)
+                   .values_list("id", "frequency"))
+    seen, out = {}, []
+    for (kind, *rest), f in sorted(desired, key=lambda kf: kf[1].get("due_day") or 0):
+        if kind == "recurring" and f["category"] == "income" and rest and rest[0] in regular:
+            seen[rest[0]] = seen.get(rest[0], 0) + 1
+            if seen[rest[0]] > PAY_PER_MONTH[regular[rest[0]]]:
+                out.append((f["due_day"], f["amount"]))
+    return out
+
+
 def preview_next_month(user, today=None):
     """What next month's checklist will hold, from today's recurring items and
     debts. Read-only: no plan is created and no interest is applied."""
@@ -399,6 +435,8 @@ def preview_next_month(user, today=None):
     balances = projected_balances(user, today)
     desired, top_debt = _desired_items(user, year, month, balances)
     income, payments, extra, extra_to = [], [], Decimal("0.00"), []
+    # A third biweekly (fifth weekly) paycheque a couple of months a year: a bonus.
+    extra_pay = sum((a for _, a in extra_paycheques(user, desired)), Decimal("0.00"))
     for (kind, *_), f in desired:
         if kind == "debt_extra":
             extra += f["amount"]
@@ -417,6 +455,7 @@ def preview_next_month(user, today=None):
         "income": income, "payments": payments,
         "income_total": income_total, "payments_total": payments_total,
         "left_over": income_total - payments_total,
+        "extra_paycheques": extra_pay,
         "extra_to": ", ".join(extra_to) if extra > 0 else "",
         "extra": extra,
         "card_usage": _card_usage_after(user, year, month, balances, desired),
