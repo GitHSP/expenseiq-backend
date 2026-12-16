@@ -648,6 +648,15 @@ class InvestRoomView(APIView):
         return Response(build_invest_room(request.user))
 
 
+class PremiumCheckView(APIView):
+    """Were the premiums, instalments and deposits paid? Checked against the statements."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .premium_check import check
+        return Response(check(request.user))
+
+
 class NetWorthView(APIView):
     """What you own minus what you owe. Bank balances (CAD) come from each
     chequing/savings account's newest statement; investments are in their

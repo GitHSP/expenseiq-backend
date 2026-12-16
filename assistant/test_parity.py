@@ -83,7 +83,7 @@ class EveryPageHasAnAuroraToolTests(TestCase):
 
     PAGES = {"cash-flow": "get_cash_flow", "india-transfers": "get_india_transfers", "before-payday": "get_before_payday",
              "outlook": "get_debt_outlook", "net-worth": "get_net_worth", "savings-overview": "get_savings_overview",
-             "emergency-fund": "update_emergency_fund", "card-status": "get_card_status", "investments": "get_investments",
+             "emergency-fund": "update_emergency_fund", "card-status": "get_card_status", "investments": "get_investments", "premium-check": "check_premiums",
              "goals": "list_goals"}
 
     def test_registered_and_described(self):

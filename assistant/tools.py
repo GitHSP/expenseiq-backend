@@ -1050,6 +1050,13 @@ def get_fund_screener(user, **kwargs):
     return {"ok": True, **w}
 
 
+def check_premiums(user, months=6, **kwargs):
+    """Were the premiums, instalments and deposits paid? Checked against the statements."""
+    from financial_planner.premium_check import check, describe
+    r = check(user, months=max(1, min(int(months or 6), 12)))
+    return {"ok": True, **r, "to_look_at": describe(r)}
+
+
 def get_investments(user, name=None, **kwargs):
     from financial_planner.models import Investment
     qs = Investment.objects.filter(user=user).prefetch_related("payments")
@@ -1814,6 +1821,7 @@ TOOL_HANDLERS = {
     "get_debt_outlook": get_debt_outlook, "get_net_worth": get_net_worth, "get_savings_overview": get_savings_overview,
     "show_chart": show_chart, "plan_vacation": plan_vacation,
     "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
+    "check_premiums": check_premiums,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -2203,6 +2211,15 @@ TOOL_SCHEMAS = [
                         "years), yearly swings, worst drop, payout yield and a Low/Medium/High risk level measured from "
                         "past prices. Past data only, never a recommendation."),
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "check_premiums",
+        "description": ("Check that each insurance premium, RD instalment and investment-account deposit was really "
+                        "paid, against the imported bank and card statements (rupee ones against Transfers to India). "
+                        "Each due date is paid, different (paid another amount), missing, or waiting (no statement "
+                        "covers it yet). Reads only."),
+        "input_schema": {"type": "object", "properties": {
+            "months": {"type": "integer", "description": "How many months back (1-12, default 6)."}}},
     },
     {
         "name": "get_investments",

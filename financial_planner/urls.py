@@ -49,6 +49,7 @@ urlpatterns = [
     path('cash-flow/',                      views.CashFlowView.as_view(),             name='fp-cash-flow'),
     path('outlook/',                        views.OutlookView.as_view(),              name='fp-outlook'),
     path('net-worth/',                      views.NetWorthView.as_view(),             name='fp-net-worth'),
+    path('premium-check/',                  views.PremiumCheckView.as_view(),         name='fp-premium-check'),
     path('invest-room/',                    views.InvestRoomView.as_view(),           name='fp-invest-room'),
     path('funds/',                          funds.FundsView.as_view(),                name='fp-funds'),
     path('funds/feed/',                     funds.FundFeedView.as_view(),             name='fp-funds-feed'),
