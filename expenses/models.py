@@ -190,6 +190,8 @@ class StatementTransaction(models.Model):
     # change it, and the posted date stays as the bank printed it.
     not_for_bills = models.BooleanField(default=False)
     bills_month   = models.DateField(null=True, blank=True)     # first of the month it pays for
+    # The user looked at it in Review (expenses/review.py) and left it as it is.
+    reviewed      = models.BooleanField(default=False)
 
     class Meta:
         ordering = ['-date', 'id']
@@ -269,3 +271,14 @@ class UserCategory(models.Model):
 
     def __str__(self):
         return f"{self.user.email}: {self.name}"
+
+
+class ReviewDismissed(models.Model):
+    """A Review item the user said is fine, e.g. two coffees the same day that aren't
+    a duplicate (expenses/review.py). key: 'expense:12,40'."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='review_dismissed')
+    key = models.CharField(max_length=200)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['user', 'key'], name='unique_review_dismissed')]

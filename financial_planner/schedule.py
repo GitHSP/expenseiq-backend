@@ -55,7 +55,7 @@ def ticked_this_month(user, today):
         is_completed=True).select_related("recurring_item")}
 
 
-def payments(user, end, today=None, projected=True, undated="first", away=True, away_skip=None):
+def payments(user, end, today=None, projected=True, undated="first", away=True, away_skip=None, track=None):
     """Every payment and paycheque from today to `end`, in date order (pay before
     bills on the same day). Each one:
       date, label, category, amount (CAD, + in / - out), income, source (what it
@@ -68,7 +68,9 @@ def payments(user, end, today=None, projected=True, undated="first", away=True, 
     month's has passed) or "careful" (money out today or on the 1st, pay in on
     the last day: the cautious guess for a forecast).
     away: income is cut for days away on a booked trip (financial_planner/away.py);
-    away_skip=(start, end) leaves out the trip being planned."""
+    away_skip=(start, end) leaves out the trip being planned.
+    track: a dict to fill with each month's starting debt balances {(y, m): {debt_id: CAD}}
+    (None for this month: today's balances)."""
     today = today or timezone.localdate()
     ticked = ticked_this_month(user, today)
     out, balances, prev = [], None, None
@@ -76,6 +78,8 @@ def payments(user, end, today=None, projected=True, undated="first", away=True, 
         if projected and (y, m) != (today.year, today.month):
             balances = projected_balances(user, today) if balances is None else roll_forward(user, balances, prev)
         desired, _ = _desired_items(user, y, m, balances)
+        if track is not None:
+            track[(y, m)] = dict(balances) if balances is not None else None
         prev = desired
         last = monthrange(y, m)[1]
         for key, f in desired:

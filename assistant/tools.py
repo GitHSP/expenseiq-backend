@@ -1050,6 +1050,39 @@ def get_fund_screener(user, **kwargs):
     return {"ok": True, **w}
 
 
+def get_review(user, **kwargs):
+    """Review: duplicates, statement rows not counted, and merchants needing a category or a decision."""
+    from expenses.review import analyse
+    r = analyse(user)
+    for g in r["to_review"]:
+        g["ids"] = g["ids"][:200]
+    return {"ok": True, **r}
+
+
+def resolve_review(user, action, ids=None, category="", merchant="", remember=True, **kwargs):
+    """Act on one Review item (expenses/review.py resolve)."""
+    from expenses.review import resolve
+    return resolve(user, action, ids=ids or [], category=category or "", merchant=str(merchant or "")[:200],
+                   remember=remember is not False)
+
+
+def get_forecast(user, when=None, **kwargs):
+    """The Forecast page: next 12 months and 5 years, Canada and the India account."""
+    from financial_planner.forecast import build, find
+    r = build(user)
+    if when:
+        w = str(when).strip()[:7]
+        row = find(r, w)
+        if row is None:
+            return {"ok": False, "message": "That's outside the forecast: it covers the next 12 months (YYYY-MM) and "
+                                            f"the years {r['years'][0]['label']}-{r['years'][-1]['label']} (YYYY)."}
+        return {"ok": True, "row": row, "home": r["home"], "milestones": [m for m in r["milestones"] if m["date"].startswith(w)],
+                "assumptions": r["assumptions"]}
+    slim = lambda row: {k: v for k, v in row.items() if k != "top_payments"}
+    return {"ok": True, "home": r["home"], "rate": r["rate"], "months": [slim(x) for x in r["months"] if x],
+            "years": r["years"], "milestones": r["milestones"], "assumptions": r["assumptions"]}
+
+
 def get_shortfall(user, left=None, returned=None, destination="", **kwargs):
     """Will the bank balance go below zero in the next 45 days, and ways to cover it (tried, not saved).
     left/returned: try a trip before it's booked (no income for those days)."""
@@ -1868,7 +1901,7 @@ TOOL_HANDLERS = {
     "show_chart": show_chart, "plan_vacation": plan_vacation,
     "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
     "check_premiums": check_premiums,
-    "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
+    "get_forecast": get_forecast, "get_review": get_review, "resolve_review": resolve_review, "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -1926,7 +1959,7 @@ MUTATING_TOOLS = {
     "add_rule", "delete_rule", "set_budget", "delete_budget", "remember", "forget",
     "update_investment_value", "add_chit_payment", "add_goal", "add_to_goal", "delete_goal",
     "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
-    "fix_shortfall", "undo_shortfall_fix",
+    "fix_shortfall", "undo_shortfall_fix", "resolve_review",
     "add_trip", "update_trip", "update_bank_balance", "set_card_usage_plan", "add_credit_score",
 }
 
@@ -2271,12 +2304,48 @@ TOOL_SCHEMAS = [
         "input_schema": {"type": "object", "properties": {}},
     },
     {
+        "name": "get_review",
+        "description": ("The Review list (Accounts → Review): expenses/income entered twice (typed in and also on a "
+                        "statement; the statement's copy is kept), statement rows marked 'Already recorded' whose entry "
+                        "is gone (money not counted), and merchants to sort - expenses from statements left as 'Other', "
+                        "and money out of a bank account that wasn't saved as anything - grouped by merchant across "
+                        "all months, plus whether statements-only is on."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "resolve_review",
+        "description": ("Act on one Review item, only after the user says what to do: remove_expenses / remove_income "
+                        "(ids = the duplicates' 'remove' ids), not_duplicate (merchant = the item's key), count (ids = "
+                        "statement rows to save as spending, with a category), categorize (merchant + category: a rule "
+                        "for every past and future row; ids too), not_spending (merchant: own money moving; ids), leave "
+                        "(ids: fine as they are)."),
+        "input_schema": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["remove_expenses", "remove_income", "not_duplicate", "count",
+                                                  "categorize", "not_spending", "leave"]},
+            "ids": {"type": "array", "items": {"type": "integer"}},
+            "category": {"type": "string"}, "merchant": {"type": "string"},
+            "remember": {"type": "boolean", "description": "Make a rule for future statements (default true)"}},
+            "required": ["action"]},
+    },
+    {
+        "name": "get_forecast",
+        "description": ("The Forecast: month by month for the next 12 months and year by year for the next 5 years - "
+                        "pay in, bills, debt payments, savings/investments, sent to India (CAD), the Canadian bank "
+                        "balance at the end and its lowest point, debt left, the biggest payments of each year, and "
+                        "the India account in rupees (transfers in, payments out, RD/FD/chit payouts, OD interest, "
+                        "balance, over the OD limit?). Plus milestones (debts paid off, loans ending, maturities, "
+                        "trips). Flat: today's pay and bills plus known changes. when = 'YYYY-MM' or 'YYYY' for one row. "
+                        "Use for 'what will I pay in 2028', 'my India balance in March', 'when am I debt free'."),
+        "input_schema": {"type": "object", "properties": {
+            "when": {"type": "string", "description": "YYYY-MM (next 12 months) or YYYY (next 5 years); leave out for all"}}},
+    },
+    {
         "name": "get_shortfall",
         "description": ("Will the bank balance go below zero in the next 45 days ('what if I don't have enough next "
                         "month?', 'will I run short?')? Gives the date, what causes it and the gap, and ways to cover "
                         "it, each tried on a copy of the cash flow: pay only the card minimums that month, pause the "
                         "emergency fund deposits, pay a bill on the next payday, all together, or move money from the "
-                        "emergency fund (the user does that transfer). Each says how much it frees and if it's enough. "
+                        "emergency fund (the user does that transfer). Each says how much it frees (how much the lowest balance rises, which is what decides if it's enough) and pays_less (how much less goes out that month); they differ when the low point moves to another day, so quote both and never call 'frees' the amount saved. "
                         "Also lists one-month changes already saved. Give left/returned to try a vacation before "
                         "booking it (no income for those days)."),
         "input_schema": {"type": "object", "properties": {

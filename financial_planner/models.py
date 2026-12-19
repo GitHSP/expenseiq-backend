@@ -497,3 +497,30 @@ class MonthChange(models.Model):
 
     def __str__(self):
         return f"{self.year}-{self.month:02d} {self.kind}"
+
+
+class HomeAccount(models.Model):
+    """A bank account back home (India), in its own currency. Money comes in from
+    the transfers sent from Canada and the RDs, FDs and chits that pay out into it;
+    the rupee payments (RDs, chits, insurance, loans, the Indian card) go out.
+    The overdraft (OD) lets it go below zero up to od_limit, at od_rate a year.
+    Used by the Forecast (financial_planner/forecast.py)."""
+
+    TRANSFER_CHOICES = [("match", "Send what the rupee payments need each month"),
+                        ("fixed", "Send a fixed amount each month")]
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="home_accounts")
+    name = models.CharField(max_length=100, default="India account")
+    currency = models.CharField(max_length=3, default="INR")
+    balance = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))   # negative: using the OD
+    balance_date = models.DateField(null=True, blank=True)
+    od_limit = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))
+    od_rate = models.DecimalField(max_digits=6, decimal_places=3, default=Decimal("0.000"))   # % a year
+    transfer_mode = models.CharField(max_length=6, choices=TRANSFER_CHOICES, default="match")
+    monthly_transfer = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)  # fixed, in its currency
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.name} ({self.currency})"

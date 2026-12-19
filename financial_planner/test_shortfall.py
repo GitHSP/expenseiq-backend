@@ -36,6 +36,8 @@ class ShortfallTests(TestCase):
         self.assertEqual(r["short"]["date"], "2027-01-02")                   # rent takes it below zero
         kinds = {o["kind"]: o for o in r["options"]}
         self.assertEqual(kinds["pause_fund"]["frees"], "100.00")
+        self.assertEqual(kinds["pause_fund"]["pays_less"], "100.00")             # out of January's payments
+        self.assertEqual(kinds["move_bill"]["pays_less"], "0.00")                # rent still paid in January
         self.assertTrue(kinds["move_bill"]["covers"])                          # rent on payday Jan 8
         self.assertEqual(kinds["move_bill"]["day"], 8)
         self.assertFalse(kinds["from_fund"]["can_apply"])

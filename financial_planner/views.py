@@ -648,6 +648,60 @@ class InvestRoomView(APIView):
         return Response(build_invest_room(request.user))
 
 
+class ForecastView(APIView):
+    """The next 12 months and 5 years, in Canada and the India account (forecast.py)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .forecast import build
+        return Response(build(request.user))
+
+
+class HomeAccountView(APIView):
+    """The India account: PUT {balance, balance_date, od_limit, od_rate, transfer_mode,
+    monthly_transfer, name} creates or updates it; DELETE removes it."""
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request):
+        from datetime import date as _date
+        from decimal import Decimal as _D, InvalidOperation
+        from .forecast import build
+        from .models import HomeAccount
+        acc = HomeAccount.objects.filter(user=request.user).first() or HomeAccount(user=request.user)
+        d = request.data
+        try:
+            for f in ("balance", "od_limit", "od_rate"):
+                if f in d and d[f] not in (None, ""):
+                    v = _D(str(d[f]))
+                    if not v.is_finite() or abs(v) >= 10 ** 12 or (f != "balance" and v < 0):
+                        raise ValueError(f)
+                    setattr(acc, f, v)
+            if "monthly_transfer" in d:
+                v = d["monthly_transfer"]
+                acc.monthly_transfer = None if v in (None, "") else _D(str(v))
+                if acc.monthly_transfer is not None and (acc.monthly_transfer < 0 or not acc.monthly_transfer.is_finite()):
+                    raise ValueError("monthly_transfer")
+            if d.get("transfer_mode") in ("match", "fixed"):
+                acc.transfer_mode = d["transfer_mode"]
+            if d.get("name"):
+                acc.name = str(d["name"]).strip()[:100] or acc.name
+            if "balance_date" in d:
+                acc.balance_date = _date.fromisoformat(d["balance_date"]) if d["balance_date"] else None
+        except (InvalidOperation, ValueError, TypeError) as e:
+            return Response({"error": f"Check the {str(e) or 'amounts'}: numbers only."}, status=status.HTTP_400_BAD_REQUEST)
+        if acc.balance_date is None:
+            from django.utils import timezone
+            acc.balance_date = timezone.localdate()
+        acc.save()
+        return Response(build(request.user))
+
+    def delete(self, request):
+        from .forecast import build
+        from .models import HomeAccount
+        HomeAccount.objects.filter(user=request.user).delete()
+        return Response(build(request.user))
+
+
 class ShortfallView(APIView):
     """Will the bank balance go below zero in the next 45 days, and ways to cover it.
     GET ?left=&returned=&destination= tries a trip before it's booked.

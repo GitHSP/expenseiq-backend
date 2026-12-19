@@ -611,3 +611,25 @@ class RuleDetailView(APIView):
         if not deleted:
             return Response({"error": "Rule not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ReviewView(APIView):
+    """GET /api/statements/review/ (?count=1 for the badge): duplicates, rows not
+    counted, and what needs a category or a decision, grouped by merchant.
+    POST {action, ids, category, merchant, remember}: act on one (expenses/review.py)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .review import analyse, count
+        if request.query_params.get("count"):
+            return Response({"count": count(request.user)})
+        return Response(analyse(request.user))
+
+    def post(self, request):
+        from .review import analyse, resolve
+        d = request.data
+        r = resolve(request.user, d.get("action"), ids=d.get("ids") or [], category=d.get("category") or "",
+                    merchant=str(d.get("merchant") or "")[:200], remember=d.get("remember", True) is not False)
+        if not r["ok"]:
+            return Response({"error": r["message"]}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({**analyse(request.user), "message": r["message"]})

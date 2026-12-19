@@ -131,12 +131,19 @@ def check(user, today=None, trip=None, with_options=True):
     y, m = when.year, when.month
     month = f"{y}-{m:02d}"
 
+    def paid_out(run):
+        return -sum((Decimal(e["amount"]) for e in run["events"]
+                     if e["date"].startswith(month) and Decimal(e["amount"]) < 0), Decimal("0"))
+
     def tried(changes, **info):
         r = _run(user, today, end, [{"year": y, "month": m, **c} for c in changes], trip)
         frees = Decimal(r["lowest"]) - lowest
         if frees <= 0:
             return None
+        # frees: how much the lowest balance rises. pays_less: how much less goes out that
+        # month. They differ when the low point moves to a day the change doesn't reach.
         return {**info, "month": month, "changes": changes, "frees": _money(frees),
+                "pays_less": _money(max(paid_out(base) - paid_out(r), Decimal("0"))),
                 "covers": Decimal(r["lowest"]) >= 0, "lowest_after": _money(r["lowest"]), "can_apply": True}
 
     opts = []
