@@ -130,4 +130,14 @@ def build_reminders(user, today=None, days=7):
         "budgets": _budgets(user, today),
         "changes": _changes(user, today),
         "uploads": _uploads(user, today),
+        "short": _short(user, today),
     }
+
+
+def _short(user, today):
+    """The bank balance going below zero in the next 45 days (shortfall.py), or None."""
+    from .shortfall import check
+    try:
+        return check(user, today, with_options=False)["short"]
+    except Exception:                       # a reminder must never fail because of the forecast
+        return None

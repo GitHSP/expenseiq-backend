@@ -18,6 +18,8 @@ D0 = Decimal("0")
 EXTRAS = Decimal("0.10")         # gifts, transfers, surprises
 MAX_DAYS = 120
 # Day-to-day spending you don't have while away (left out of the bills at home).
+# Income that only comes while you're working there (tips, shifts): none while away.
+from .away import WORK_INCOME  # noqa: E402
 # Words that mean "the deposits into my emergency fund accounts" in a leave-out.
 FUND_WORDS = re.compile(r"fund|deposit|saving|wealthsimple|tfsa|rrsp", re.I)
 LOCAL_SPEND = re.compile(r"grocer|\bgas\b|fuel|petrol|dining|eating out|restaurant|coffee|take ?out|food|lunch|snack", re.I)
@@ -293,14 +295,17 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
             return row
         return row
 
-    bills, pay, skipped, mine, saving = [], [], [], [], []
-    for e in payments(user, end, today, undated="careful"):
+    bills, pay, skipped, mine, saving, no_pay = [], [], [], [], [], []
+    for e in payments(user, end, today, undated="careful", away_skip=(start, end)):
         if not (start <= e["date"] <= end) or e["by_card"]:
             continue
         kind = e["key"][0] if e["key"] else None
         row = {"date": e["date"].isoformat(), "label": re.sub(r"\s*\(.*?\)", "", e["label"]).strip() or e["label"],
                "amount": str(_money(abs(e["amount"])))}
-        if e["amount"] > 0:
+        if e["amount"] > 0 and (WORK_INCOME.search(e["label"]) or any(w in e["label"].lower() for w in skip)):
+            skip_hit |= {w for w in skip if w in e["label"].lower()}
+            no_pay.append(row)                             # tips etc.: you're not working
+        elif e["amount"] > 0:
             row["full"], row["amount"] = row["amount"], str(_money(paid(e["date"], e["amount"])))
             pay.append(row)
         elif to_fund(e, kind) and not any(w in e["label"].lower() or FUND_WORDS.search(w) for w in skip):
@@ -323,7 +328,7 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
     # The first two weeks back: bills (day-to-day spending included again) and paycheques.
     back_end = end + timedelta(days=BACK_DAYS)
     back_bills, back_pay, back_saving = [], [], []
-    for e in payments(user, back_end, today, undated="careful"):
+    for e in payments(user, back_end, today, undated="careful", away_skip=(start, end)):
         if not (end < e["date"] <= back_end) or e["by_card"]:
             continue
         kind = e["key"][0] if e["key"] else None
@@ -428,13 +433,21 @@ def plan(user, destination, start, end, travellers=1, ticket=None, daily=None, d
         "home": {"left_out": skipped, "left_out_by_you": mine, "not_found": [w for w in skip if w not in skip_hit] + [ed[0] for ed in edits if not ed[2]],
                  "changed": [{"name": ed[0], "to": "minimum" if ed[1] == "minimum" else str(ed[1])} for ed in edits if ed[2]], "bills": bills, "bills_total": str(_money(bills_total)),
                  "to_fund": saving, "to_fund_total": str(_money(saving_total)), "paycheques": pay,
+                 "no_income": no_pay, "no_income_total": str(_money(sum((Decimal(r["amount"]) for r in no_pay), D0))),
                  "pay_total": str(_money(pay_total)), "short": str(_money(home_short))},
         "pay": {"unpaid": bool(unpaid), "period_days": period, "lost": str(_money(lost[0])),
                 "lost_per_day": str(_money(main_pay / period)) if unpaid else "0.00"},
         "ready_total": str(_money(trip + home_short + max(back_bills_total + back_saving_total - back_pay_total, D0))),
         "funding": funding, "back": back, "citizenship": citizenship, "suggestions": tips,
+        "booked": _booked_id(user, start, end),
         "note": "Fares and daily costs are typical estimates; replace them with your real quote and budget.",
     }
+
+
+def _booked_id(user, start, end):
+    from .citizen_models import Trip
+    t = Trip.objects.filter(user=user, left=start, returned=end).first()
+    return t.id if t else None
 
 
 def chart(p):
@@ -491,6 +504,9 @@ def summary(p):
         out.append(f"First two weeks back (to {_d(b['until'])}): {cad(b['bills_total'])} in bills"
                    + (f" and {cad(b['pay_total'])} in paycheques" if b.get("paycheques") else "")
                    + (f"; keep **{cad(b['short'])}** for it." if Decimal(b["short"]) else ", covered."))
+    if h.get("no_income"):
+        out.append(f"Not counted while you're away: {', '.join(sorted({r['label'] for r in h['no_income']}))} "
+                   f"({cad(h['no_income_total'])}), since you won't be working.")
     mine = sorted({b["label"] for b in h.get("left_out_by_you") or []})
     if mine:
         out.append(f"Left out of this plan only (your Planner isn't changed): {', '.join(mine)}.")

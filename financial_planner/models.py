@@ -474,3 +474,26 @@ class RupeePaymentSent(models.Model):
 
     def __str__(self):
         return f"{self.label} {self.month} sent {self.sent_on}"
+
+
+class MonthChange(models.Model):
+    """A change to one month of the Planner, picked to cover a month that runs short
+    (financial_planner/shortfall.py): pay only the card minimums, pause the deposits
+    into the emergency fund accounts, or pay a bill on a later day. Only that month
+    changes; deleting the row puts the month back."""
+
+    KINDS = [("cards_minimum", "Pay only the card minimums"), ("pause_fund", "Pause the emergency fund deposits"),
+             ("move_bill", "Pay a bill on a later day")]
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="month_changes")
+    year = models.PositiveSmallIntegerField()
+    month = models.PositiveSmallIntegerField()
+    kind = models.CharField(max_length=20, choices=KINDS)
+    recurring_item = models.ForeignKey(RecurringItem, on_delete=models.CASCADE, null=True, blank=True, related_name="+")
+    day = models.PositiveSmallIntegerField(null=True, blank=True)       # move_bill: the new day
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["year", "month", "id"]
+
+    def __str__(self):
+        return f"{self.year}-{self.month:02d} {self.kind}"

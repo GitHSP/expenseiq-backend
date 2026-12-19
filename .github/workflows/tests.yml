@@ -1,0 +1,31 @@
+# Tests: every push to main runs all the backend tests on GitHub, 4 at a time, so they
+# don't have to run on the laptop. It doesn't hold up Deploy (that runs on its own);
+# a red X here means something broke - open the run to see which test.
+# Uses config/test_settings.py (no .env or secrets needed). Run it by hand from the Actions tab.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"        # the server's (runtime.txt)
+          cache: pip
+      - name: Install
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Run the tests
+        env:
+          TZ: America/Toronto
+        run: python manage.py test --parallel 4

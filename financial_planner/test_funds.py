@@ -150,7 +150,7 @@ class HoldingsTests(TestCase):
         res = self.api.post("/api/fp/investments/", {
             "kind": "portfolio", "name": "Test account", "currency": "CAD", "start_date": "2026-01-02",
             "payment": "60", "payment_frequency": "biweekly", "account_type": "tfsa",
-            "current_value": "1000", "current_value_date": "2026-12-11", "recurring_item": None,
+            "current_value": "1000", "current_value_date": date.today().isoformat(),   # no deposits since "recurring_item": None,
             "holdings": [{"symbol": "sav.trt", "target": 60}, {"symbol": "BND.TRT", "target": 40}]}, format="json")
         self.assertEqual(res.status_code, 201, res.data)
         self.assertEqual(res.data["holdings"][0]["symbol"], "SAV.TRT")

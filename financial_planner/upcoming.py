@@ -99,5 +99,15 @@ def build_upcoming(user, today):
         "lowest_before_payday": _money(lowest), "lowest_date": lowest_date.isoformat(),
         "first_short": ({**cf["first_short"], "balance": _money(cf["first_short"]["balance"])}
                         if cf["first_short"] else None),
+        "short_ahead": _short_ahead(user, today),
         "rows": out,
     }
+
+
+def _short_ahead(user, today):
+    """Below zero in the next 45 days (shortfall.py), for the heads-up and ways to cover it."""
+    from .shortfall import check
+    try:
+        return check(user, today, with_options=False)["short"]
+    except Exception:
+        return None

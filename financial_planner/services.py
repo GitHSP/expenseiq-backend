@@ -234,6 +234,16 @@ def recurring_end(rec):
 
 
 def _desired_items(user, year=None, month=None, balances=None):
+    """The month's items (see _planned_items), with any one-month changes the user
+    picked to cover a short month (MonthChange; shortfall.py) applied."""
+    desired, top_debt = _planned_items(user, year, month, balances)
+    if year and month:
+        from .shortfall import apply_month_changes
+        desired = apply_month_changes(user, year, month, desired)
+    return desired, top_debt
+
+
+def _planned_items(user, year=None, month=None, balances=None):
     """Return [(key, fields)] for everything this month's checklist should contain.
     `balances` ({debt_id: balance}) plans from projected balances instead of
     today's (next month's preview)."""

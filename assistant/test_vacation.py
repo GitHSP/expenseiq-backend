@@ -321,3 +321,32 @@ class PlanEditTests(TestCase):
                    {"role": "user", "content": "make the card payments minimum, trip plan only"},
                    {"role": "assistant", "content": "…"}]
         self.assertIsNone(answer(self.user, "ticket is $450", today=TODAY, history=history))
+
+
+@mock.patch("financial_planner.fx._fetch")
+class AwayIncomeAndWhatIfTests(TestCase):
+    """Tips stop while you're away; the cash flow can try a what-if without changing anything."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(email="ti@example.test", username="ti", password="x-Test-12345")
+        RecurringItem.objects.create(user=self.user, label="Salary", amount=Decimal("1400"), due_day=15, category="income")
+        self.tips = RecurringItem.objects.create(user=self.user, label="Tips", amount=Decimal("150"), due_day=8,
+                                                 category="income")
+        RecurringItem.objects.create(user=self.user, label="Phone", amount=Decimal("60"), due_day=20, category="fixed_expense")
+
+    def test_tips_are_not_counted_while_away(self, _fetch):
+        p = plan(self.user, "vancouver", date(2027, 3, 3), date(2027, 3, 24), today=TODAY)
+        self.assertEqual([r["label"] for r in p["home"]["paycheques"]], ["Salary"])
+        self.assertEqual([r["label"] for r in p["home"]["no_income"]], ["Tips"])
+        from financial_planner import vacation as trip
+        self.assertIn("since you won't be working", trip.summary(p))
+
+    def test_cash_flow_what_if(self, _fetch):
+        from .tools import get_cash_flow
+        base = get_cash_flow(self.user, from_date="2027-03-01", to_date="2027-03-31", balance=1000)
+        r = get_cash_flow(self.user, from_date="2027-03-01", to_date="2027-03-31", balance=1000,
+                          what_if=[{"name": "tips", "from": "2027-03-01", "to": "2027-03-31"}])
+        self.assertEqual(Decimal(base["end_balance"]) - Decimal(r["end_balance"]), Decimal("150.00"))
+        self.assertEqual(r["what_if"][0]["changed"][0]["date"], "2027-03-08")
+        self.tips.refresh_from_db()
+        self.assertEqual(self.tips.amount, Decimal("150"))               # nothing saved

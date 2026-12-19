@@ -1050,6 +1050,49 @@ def get_fund_screener(user, **kwargs):
     return {"ok": True, **w}
 
 
+def get_shortfall(user, left=None, returned=None, destination="", **kwargs):
+    """Will the bank balance go below zero in the next 45 days, and ways to cover it (tried, not saved).
+    left/returned: try a trip before it's booked (no income for those days)."""
+    from financial_planner.shortfall import check
+    trip = None
+    if left and returned:
+        a, b = _date_arg(left), _date_arg(returned)
+        if not (a and b) or b < a:
+            return {"ok": False, "message": "left and returned must be dates (YYYY-MM-DD), returned after left."}
+        trip = (a, b, str(destination or "")[:80])
+    return {"ok": True, **check(user, trip=trip)}
+
+
+def fix_shortfall(user, month, changes, **kwargs):
+    """Save one-month Planner changes the user picked from get_shortfall's options."""
+    from financial_planner.shortfall import apply, check
+    try:
+        made = apply(user, month, [c for c in (changes or []) if isinstance(c, dict)])
+    except (TypeError, ValueError):
+        return {"ok": False, "message": "month must be YYYY-MM."}
+    r = check(user)
+    return {"ok": bool(made) or bool(r["changes"]), "saved": made, **r,
+            "message": "Saved for that month only; the Planner puts the month back if it's undone (undo_shortfall_fix)."}
+
+
+def undo_shortfall_fix(user, month=None, kind=None, **kwargs):
+    """Put a month back: remove the one-month changes (all of that month's, or one kind)."""
+    from financial_planner.models import MonthChange
+    from financial_planner.shortfall import check
+    qs = MonthChange.objects.filter(user=user)
+    if month:
+        try:
+            y, m = (int(x) for x in str(month).split("-"))
+        except ValueError:
+            return {"ok": False, "message": "month must be YYYY-MM."}
+        qs = qs.filter(year=y, month=m)
+    if kind:
+        qs = qs.filter(kind=kind)
+    n = qs.count()
+    qs.delete()
+    return {"ok": True, "removed": n, **check(user)}
+
+
 def check_premiums(user, months=6, **kwargs):
     """Were the premiums, instalments and deposits paid? Checked against the statements."""
     from financial_planner.premium_check import check, describe
@@ -1703,7 +1746,7 @@ def _date_arg(v):
 
 
 def get_cash_flow(user, from_date=None, to_date=None, days=None, keep_at_least=None, balance=None,
-                  include_days=False, **kwargs):
+                  include_days=False, what_if=None, **kwargs):
     """The Cash flow page: bank balance day by day from today's balance, paycheque by
     paycheque (after pay, lowest, left before next pay, safe to spend), the tightest point."""
     from datetime import timedelta
@@ -1726,7 +1769,8 @@ def get_cash_flow(user, from_date=None, to_date=None, days=None, keep_at_least=N
             return None
     keep = dec(keep_at_least)
     out = build_cashflow(user, balance=dec(balance), today=today, start=start, end=end,
-                         keep=keep if keep and keep > 0 else None)
+                         keep=keep if keep and keep > 0 else None,
+                         what_if=[c for c in (what_if or []) if isinstance(c, dict)])
     money = lambda v: str(Decimal(v).quantize(Decimal("0.01")))
     periods = [{
         "payday": p["date"], "pay": money(p["pay"]), "pay_label": p["label"], "until": p["end"],
@@ -1750,6 +1794,8 @@ def get_cash_flow(user, from_date=None, to_date=None, days=None, keep_at_least=N
                                     if out.get("tightest") else None),
         "keep_at_least": money(out["keep"]),
         "paycheques": periods,
+        **({"what_if": out["what_if"], "what_if_note": "A what-if: these figures include the changes; the Planner "
+                                                         "and the Cash flow page are not changed."} if out["what_if"] else {}),
         "note": ("From today's bank balance, the Planner's pay and bills on their dates (card bills paid by card are "
                  "left out; groceries and other everyday spending only if they're in Recurring). Safe to spend looks "
                  "6 months ahead and adds up across paycheques; held_back_for names the later low point it saves for."),
@@ -1822,6 +1868,7 @@ TOOL_HANDLERS = {
     "show_chart": show_chart, "plan_vacation": plan_vacation,
     "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
     "check_premiums": check_premiums,
+    "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -1879,6 +1926,7 @@ MUTATING_TOOLS = {
     "add_rule", "delete_rule", "set_budget", "delete_budget", "remember", "forget",
     "update_investment_value", "add_chit_payment", "add_goal", "add_to_goal", "delete_goal",
     "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
+    "fix_shortfall", "undo_shortfall_fix",
     "add_trip", "update_trip", "update_bank_balance", "set_card_usage_plan", "add_credit_score",
 }
 
@@ -1959,7 +2007,17 @@ TOOL_SCHEMAS = [
             "days": {"type": "integer", "description": "Instead of to_date: how many days ahead (7-366)"},
             "keep_at_least": {"type": "number", "description": "A cushion in CAD to keep in the bank"},
             "balance": {"type": "number", "description": "Today's bank balance in CAD, if the user just said it"},
-            "include_days": {"type": "boolean", "description": "Also list every payment and the running balance"}}},
+            "include_days": {"type": "boolean", "description": "Also list every payment and the running balance"},
+            "what_if": {"type": "array", "description": (
+                "Try changes without saving them, e.g. no tips while on vacation: [{name: 'tips', from: '2027-08-29', "
+                "to: '2027-09-15'}], or rent at 1200 from March: [{name: 'rent', from: '2027-03-01', amount: 1200}]. "
+                "name matches a payment's or paycheque's label; amount 0 or left out = it doesn't happen. Every "
+                "figure (balances, safe to spend) is worked out again with them."),
+                "items": {"type": "object", "properties": {
+                    "name": {"type": "string"}, "from": {"type": "string", "description": "YYYY-MM-DD"},
+                    "to": {"type": "string", "description": "YYYY-MM-DD"},
+                    "amount": {"type": "number", "description": "New amount in CAD; 0 or left out to drop it"}},
+                    "required": ["name"]}}}},
     },
     {
         "name": "get_india_transfers",
@@ -2211,6 +2269,38 @@ TOOL_SCHEMAS = [
                         "years), yearly swings, worst drop, payout yield and a Low/Medium/High risk level measured from "
                         "past prices. Past data only, never a recommendation."),
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_shortfall",
+        "description": ("Will the bank balance go below zero in the next 45 days ('what if I don't have enough next "
+                        "month?', 'will I run short?')? Gives the date, what causes it and the gap, and ways to cover "
+                        "it, each tried on a copy of the cash flow: pay only the card minimums that month, pause the "
+                        "emergency fund deposits, pay a bill on the next payday, all together, or move money from the "
+                        "emergency fund (the user does that transfer). Each says how much it frees and if it's enough. "
+                        "Also lists one-month changes already saved. Give left/returned to try a vacation before "
+                        "booking it (no income for those days)."),
+        "input_schema": {"type": "object", "properties": {
+            "left": {"type": "string", "description": "YYYY-MM-DD, a trip to try"},
+            "returned": {"type": "string", "description": "YYYY-MM-DD"},
+            "destination": {"type": "string"}}},
+    },
+    {
+        "name": "fix_shortfall",
+        "description": ("Save the option(s) the user picked from get_shortfall, for that month only: pass its month "
+                        "and changes exactly as get_shortfall gave them. Only after the user picks one."),
+        "input_schema": {"type": "object", "properties": {
+            "month": {"type": "string", "description": "YYYY-MM"},
+            "changes": {"type": "array", "items": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": ["cards_minimum", "pause_fund", "move_bill"]},
+                "recurring_item_id": {"type": "integer"}, "day": {"type": "integer"}}, "required": ["kind"]}}},
+            "required": ["month", "changes"]},
+    },
+    {
+        "name": "undo_shortfall_fix",
+        "description": "Put a month back as the Planner plans it: removes its one-month changes (one kind, or all).",
+        "input_schema": {"type": "object", "properties": {
+            "month": {"type": "string", "description": "YYYY-MM; leave out for every month"},
+            "kind": {"type": "string", "enum": ["cards_minimum", "pause_fund", "move_bill"]}}},
     },
     {
         "name": "check_premiums",

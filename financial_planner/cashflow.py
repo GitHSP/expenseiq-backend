@@ -157,9 +157,43 @@ def add_safe_to_spend(periods, keep=Decimal("0.00")):
     return periods
 
 
-def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None, keep=None):
+def _away(user, today, end):
+    from .away import booked
+    return booked(user, today, end)
+
+
+def what_if_events(events, changes):
+    """A what-if on the payments, never saved: changes = [{"name", "from", "to", "amount"}];
+    each payment or paycheque whose label has `name`, dated from..to (either may be left
+    out), gets `amount` (CAD, 0 or left out = it doesn't happen). Returns the events and
+    what each change hit."""
+    from datetime import date as _date
+    applied = []
+    for c in changes or []:
+        name = str(c.get("name") or "").strip().lower()
+        if not name:
+            continue
+        try:
+            lo = _date.fromisoformat(str(c["from"])) if c.get("from") else None
+            hi = _date.fromisoformat(str(c["to"])) if c.get("to") else None
+            amount = Decimal(str(c["amount"])).quantize(Decimal("0.01")) if c.get("amount") not in (None, "") else Decimal("0.00")
+        except (ValueError, ArithmeticError, KeyError):
+            continue
+        hits = []
+        for e in events:
+            if name in e["label"].lower() and (lo is None or e["date"] >= lo) and (hi is None or e["date"] <= hi):
+                was = e["amount"]
+                e["amount"] = abs(amount) if was > 0 else -abs(amount)
+                e["what_if"] = True
+                hits.append({"date": e["date"].isoformat(), "label": e["label"], "was": str(was), "now": str(e["amount"])})
+        applied.append({"name": name, "from": c.get("from"), "to": c.get("to"), "amount": str(amount), "changed": hits})
+    return [e for e in events if e["amount"] != 0], applied
+
+
+def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None, keep=None, what_if=None):
     """The balance is only known today, so the run always starts today; `start`/`end`
-    pick the stretch to show (a start before today is treated as today)."""
+    pick the stretch to show (a start before today is treated as today). `what_if`:
+    changes to try (see what_if_events); the Planner isn't changed."""
     today = today or timezone.localdate()
     end = end if end and end > today else today + timedelta(days=days)
     window_start = min(max(start or today, today), end)
@@ -171,6 +205,7 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
     horizon = max(end, today + timedelta(days=SAFE_AHEAD_DAYS))
     events = [{k: e[k] for k in ("final", "date", "label", "category", "amount", "estimate", "no_due_day", "source")}
               for e in payments(user, horizon, today, undated=UNDATED) if not e["by_card"] and not e["ticked"]]
+    events, applied = what_if_events(events, what_if)
 
     # Run from today; the chosen stretch starts at window_start.
     running = opening_today
@@ -223,5 +258,7 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
         "periods": [p for p in all_periods if p["date"] <= end.isoformat()],
         "tightest": {"date": tight["lowest_date"], "balance": tight["lowest"]} if tight else None,
         "safe_ahead_to": horizon.isoformat(),
+        "what_if": applied,
+        "away": [{"left": l.isoformat(), "returned": r.isoformat(), "destination": d} for l, r, d in _away(user, today, end)],
         "events": [{**e, "date": e["date"].isoformat()} for e in shown],
     }

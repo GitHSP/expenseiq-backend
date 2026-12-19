@@ -55,7 +55,7 @@ def ticked_this_month(user, today):
         is_completed=True).select_related("recurring_item")}
 
 
-def payments(user, end, today=None, projected=True, undated="first"):
+def payments(user, end, today=None, projected=True, undated="first", away=True, away_skip=None):
     """Every payment and paycheque from today to `end`, in date order (pay before
     bills on the same day). Each one:
       date, label, category, amount (CAD, + in / - out), income, source (what it
@@ -66,7 +66,9 @@ def payments(user, end, today=None, projected=True, undated="first"):
     projected=False plans later months from today's card balances instead.
     undated: where a payment with no due day goes - "first" (the 1st, so this
     month's has passed) or "careful" (money out today or on the 1st, pay in on
-    the last day: the cautious guess for a forecast)."""
+    the last day: the cautious guess for a forecast).
+    away: income is cut for days away on a booked trip (financial_planner/away.py);
+    away_skip=(start, end) leaves out the trip being planned."""
     today = today or timezone.localdate()
     ticked = ticked_this_month(user, today)
     out, balances, prev = [], None, None
@@ -111,6 +113,9 @@ def payments(user, end, today=None, projected=True, undated="first"):
                 "original_amount": f.get("original_amount"), "original_currency": f.get("original_currency") or "",
             })
     out.sort(key=lambda e: (e["date"], e["amount"] < 0, e["label"]))
+    if away:
+        from .away import apply
+        out = apply(user, out, today, end, away_skip)
     return out
 
 

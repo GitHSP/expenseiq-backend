@@ -648,6 +648,39 @@ class InvestRoomView(APIView):
         return Response(build_invest_room(request.user))
 
 
+class ShortfallView(APIView):
+    """Will the bank balance go below zero in the next 45 days, and ways to cover it.
+    GET ?left=&returned=&destination= tries a trip before it's booked.
+    POST {month: "YYYY-MM", changes: [{kind, recurring_item_id?, day?}]} saves the picked ones."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from datetime import date as _date
+        from .shortfall import check
+        trip = None
+        if request.query_params.get("left") and request.query_params.get("returned"):
+            try:
+                trip = (_date.fromisoformat(request.query_params["left"]), _date.fromisoformat(request.query_params["returned"]),
+                        str(request.query_params.get("destination") or "")[:80])
+            except ValueError:
+                return Response({"error": "Dates must be YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(check(request.user, trip=trip))
+
+    def post(self, request):
+        from .shortfall import apply, check
+        try:
+            apply(request.user, request.data.get("month"), request.data.get("changes"))
+        except (TypeError, ValueError):
+            return Response({"error": "month must be YYYY-MM."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(check(request.user))
+
+    def delete(self, request, pk):
+        from .models import MonthChange
+        from .shortfall import check
+        MonthChange.objects.filter(user=request.user, pk=pk).delete()
+        return Response(check(request.user))
+
+
 class PremiumCheckView(APIView):
     """Were the premiums, instalments and deposits paid? Checked against the statements."""
     permission_classes = [IsAuthenticated]

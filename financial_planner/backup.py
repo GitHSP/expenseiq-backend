@@ -20,7 +20,8 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
 
 APPS = ("expenses", "financial_planner", "assistant", "activity")
-SKIP = {("assistant", "EncryptionKey"), ("assistant", "SyncedMessage"), ("assistant", "ChatStop")}
+SKIP = {("assistant", "EncryptionKey"), ("assistant", "SyncedMessage"), ("assistant", "ChatStop"),
+        ("financial_planner", "FundPrices")}       # market prices, shared by everyone: not personal
 # Tables without a user column: reached through their parent.
 THROUGH = {"ChecklistItem": "monthly_plan__user", "InvestmentPayment": "investment__user", "Slot": "plan__user"}
 

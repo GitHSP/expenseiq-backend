@@ -23,7 +23,7 @@ def when(d):
 
 
 def has_news(r):
-    return bool(r["due"] or r.get("closing") or r["limits"] or r["budgets"] or r.get("changes"))
+    return bool(r.get("short") or r["due"] or r.get("closing") or r["limits"] or r["budgets"] or r.get("changes"))
 
 
 def _change_line(c):
@@ -32,7 +32,15 @@ def _change_line(c):
     return f"New {c.get('frequency', 'regular')} charge"
 
 
+def _short_line(s):
+    return (f"Your bank balance could go below zero on {date.fromisoformat(s['date']):%b} {date.fromisoformat(s['date']).day} "
+            f"({s['label']}); about {money(s['gap'])} short at the lowest point. Open Upcoming or Cash flow in Glacier for ways to cover it.")
+
+
 def subject(r):
+    if r.get("short"):
+        s = r["short"]
+        return f"Heads up: you could run {money(s['gap'])} short by {date.fromisoformat(s['lowest_date']):%b} {date.fromisoformat(s['lowest_date']).day}"
     due = r["due"]
     if due:
         total = sum((Decimal(d["amount"]) for d in due), Decimal(0))
@@ -49,6 +57,8 @@ def subject(r):
 
 def text(r, app_url):
     out = ["Coming up in Glacier", ""]
+    if r.get("short"):
+        out += ["RUNNING SHORT", "  " + _short_line(r["short"]), ""]
     if r["due"]:
         out.append("DUE SOON")
         for d in r["due"]:
@@ -95,6 +105,11 @@ def _row(left, sub, right, right_color=TEXT):
 
 def html(r, app_url, name=""):
     parts = []
+    if r.get("short"):
+        s = r["short"]
+        parts.append(_section("Running short", _row(
+            f"Below zero on {date.fromisoformat(s['date']):%b} {date.fromisoformat(s['date']).day}",
+            f"{s['label']} · see Upcoming or Cash flow for ways to cover it", f"{money(s['gap'])} short", "#be123c")))
     if r["due"]:
         total = sum((Decimal(d["amount"]) for d in r["due"]), Decimal(0))
         rows = "".join(_row(d["label"], when(d) + (" · automatic" if d["auto"] else ""), money(d["amount"]),
