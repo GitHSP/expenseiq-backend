@@ -183,7 +183,8 @@ def build(user, today=None):
             india = india + transfer_in + mat - inr_out - interest
             row["india"] = {"start": _m(start), "transfers_in": _m(transfer_in), "maturities": _m(mat),
                             "payments": _m(inr_out), "od_interest": interest, "end": _m(india),
-                            "over_od": bool(india < -Decimal(home.od_limit))}
+                            "over_od": bool(india < -Decimal(home.od_limit)),
+                            "below_min": bool(Decimal(home.min_balance) > 0 and min(start, india) < Decimal(home.min_balance))}
         cal[(y, m)] = row
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
 
@@ -219,7 +220,7 @@ def build(user, today=None):
             out["india"] = {"start": _s(ind[0]["start"]), "end": _s(ind[-1]["end"]),
                             "lowest": _s(min(min(i["start"], i["end"]) for i in ind)),
                             **{k: _s(sum((i[k] for i in ind), D0)) for k in ("transfers_in", "maturities", "payments", "od_interest")},
-                            "over_od": any(i["over_od"] for i in ind)}
+                            "over_od": any(i["over_od"] for i in ind), "below_min": any(i["below_min"] for i in ind)}
         return out
 
     month_rows = [roll(label, a, b, [k]) for label, a, b, k in months]
@@ -245,6 +246,11 @@ def build(user, today=None):
     from .away import booked
     for left, back, dest in booked(user, today, end):
         marks.append({"date": left.isoformat(), "text": f"Away to {dest} until {back:%b} {back.day} (no pay those days)", "kind": "trip"})
+    if home is not None and Decimal(home.min_balance) > 0:
+        first = next(((k, r) for k, r in sorted(cal.items()) if r["india"]["below_min"]), None)
+        if first:
+            marks.append({"date": date(first[0][0], first[0][1], 1).isoformat(), "kind": "warn",
+                          "text": f"{home.name} goes below its minimum balance of ₹{Decimal(home.min_balance):,.0f}"})
     marks.sort(key=lambda x: x["date"])
     seen, uniq = set(), []
     for x in marks:
@@ -265,7 +271,7 @@ def build(user, today=None):
             "balance_date": home.balance_date.isoformat() if home.balance_date else None,
             "od_limit": _s(home.od_limit), "od_rate": str(home.od_rate), "transfer_mode": home.transfer_mode,
             "monthly_transfer": _s(home.monthly_transfer) if home.monthly_transfer is not None else None,
-            "od_used": _s(home.od_used), "net": _s(Decimal(home.balance) - Decimal(home.od_used)),
+            "od_used": _s(home.od_used), "account_type": home.account_type, "min_balance": _s(home.min_balance), "net": _s(Decimal(home.balance) - Decimal(home.od_used)),
             "investments": sorted(linked), "deposits": _deposits(user, today, cur, linked if picked else None)},
         "months": month_rows, "years": year_rows, "milestones": uniq,
         "assumptions": [

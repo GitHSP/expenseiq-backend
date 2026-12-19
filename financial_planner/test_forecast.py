@@ -78,6 +78,10 @@ class ForecastTests(TestCase):
         self.assertTrue(any("into Home savings" in m["text"] for m in r["milestones"] if "FD home" in m["text"]))
         self.assertFalse(any("into" in m["text"] for m in r["milestones"] if "FD other" in m["text"]))
         self.assertEqual(r["home"]["net"], "-10000.00")
+        r = api.put("/api/fp/home-account/", {"account_type": "nre", "min_balance": "15000"}, format="json").data
+        self.assertEqual((r["home"]["account_type"], r["home"]["min_balance"]), ("nre", "15000.00"))
+        self.assertTrue(find(r, "2026-12")["india"]["below_min"])
+        self.assertTrue(any(m["kind"] == "warn" and "minimum balance" in m["text"] for m in r["milestones"]))
         r = api.put("/api/fp/home-account/", {"investments": []}, format="json").data
         self.assertEqual(find(r, "2027-03")["india"]["maturities"], "0.00")      # none ticked: none
         self.assertFalse(any(d["linked"] for d in r["home"]["deposits"]))

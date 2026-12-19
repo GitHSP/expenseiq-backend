@@ -670,7 +670,7 @@ class HomeAccountView(APIView):
         acc = HomeAccount.objects.filter(user=request.user).first() or HomeAccount(user=request.user)
         d = request.data
         try:
-            for f in ("balance", "od_limit", "od_rate", "od_used"):
+            for f in ("balance", "od_limit", "od_rate", "od_used", "min_balance"):
                 if f in d and d[f] not in (None, ""):
                     v = _D(str(d[f]))
                     if not v.is_finite() or abs(v) >= 10 ** 12 or (f != "balance" and v < 0):
@@ -681,6 +681,8 @@ class HomeAccountView(APIView):
                 acc.monthly_transfer = None if v in (None, "") else _D(str(v))
                 if acc.monthly_transfer is not None and (acc.monthly_transfer < 0 or not acc.monthly_transfer.is_finite()):
                     raise ValueError("monthly_transfer")
+            if d.get("account_type") in dict(HomeAccount.ACCOUNT_TYPES):
+                acc.account_type = d["account_type"]
             if d.get("transfer_mode") in ("match", "fixed"):
                 acc.transfer_mode = d["transfer_mode"]
             if d.get("name"):

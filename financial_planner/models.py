@@ -521,6 +521,9 @@ class HomeAccount(models.Model):
     # The RDs, FDs, chits and policies that pay out into this account (none picked: every one in its currency).
     investments = models.ManyToManyField("Investment", blank=True, related_name="home_accounts")
     deposits_picked = models.BooleanField(default=False)          # the user chose them (none ticked = none)
+    ACCOUNT_TYPES = [("savings", "Savings"), ("nre", "NRE savings"), ("nro", "NRO savings"), ("current", "Current")]
+    account_type = models.CharField(max_length=10, choices=ACCOUNT_TYPES, default="savings")
+    min_balance = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))   # the bank's minimum
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
