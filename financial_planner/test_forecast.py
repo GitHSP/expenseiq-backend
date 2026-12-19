@@ -54,6 +54,34 @@ class ForecastTests(TestCase):
         dec = find(r, "2026-12")["india"]
         self.assertEqual(dec["od_interest"], "100.00")                       # ₹10,000 × 12% / 12
         self.assertTrue(any("FD home pays out" in m["text"] for m in r["milestones"]))
+        fd = next(m for m in r["milestones"] if "FD home pays out" in m["text"])
+        self.assertEqual(fd["india"], find(r, "2027-03")["india"]["end"])      # what's in the account then
+        self.assertEqual(fd["bank"], find(r, "2027-03")["canada_end"])
+
+    def test_od_used_and_picked_deposits(self, _fetch):
+        home = HomeAccount.objects.create(user=self.user, name="Home savings", balance=D("5000"), od_used=D("15000"),
+                                          od_limit=D("50000"), od_rate=D("12"), balance_date=TODAY)
+        fd = Investment.objects.create(user=self.user, kind="fd", name="FD home", currency="INR", start_date=date(2026, 3, 1),
+                                       payment=D("100000"), rate=D("0"), months=12)
+        other = Investment.objects.create(user=self.user, kind="fd", name="FD other bank", currency="INR",
+                                          start_date=date(2026, 3, 1), payment=D("40000"), rate=D("0"), months=12)
+        r = build(self.user, TODAY)
+        self.assertEqual(find(r, "2026-12")["india"]["start"], "-10000.00")      # 5,000 in it, 15,000 of the OD used
+        self.assertEqual(find(r, "2026-12")["india"]["od_interest"], "100.00")
+        self.assertEqual(find(r, "2027-03")["india"]["maturities"], "140000.00")  # none picked: every rupee one
+        self.assertEqual({d["name"]: d["type"] for d in r["home"]["deposits"]}, {"FD home": "FD", "FD other bank": "FD"})
+        api = APIClient()
+        api.force_authenticate(self.user)
+        r = api.put("/api/fp/home-account/", {"investments": [fd.id]}, format="json").data
+        self.assertEqual(find(r, "2027-03")["india"]["maturities"], "100000.00")  # only the picked one
+        self.assertEqual(r["home"]["investments"], [fd.id])
+        self.assertTrue(any("into Home savings" in m["text"] for m in r["milestones"] if "FD home" in m["text"]))
+        self.assertFalse(any("into" in m["text"] for m in r["milestones"] if "FD other" in m["text"]))
+        self.assertEqual(r["home"]["net"], "-10000.00")
+        r = api.put("/api/fp/home-account/", {"investments": []}, format="json").data
+        self.assertEqual(find(r, "2027-03")["india"]["maturities"], "0.00")      # none ticked: none
+        self.assertFalse(any(d["linked"] for d in r["home"]["deposits"]))
+        self.assertIsNotNone(other)
 
     def test_fixed_transfer(self, _fetch):
         HomeAccount.objects.create(user=self.user, balance=D("0"), transfer_mode="fixed", monthly_transfer=D("12500"))

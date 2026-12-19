@@ -38,7 +38,7 @@ def _base(label):
 
 
 def _maturities(user, today, end):
-    """[(date, label, amount, currency)] for investments paying out between today and end."""
+    """[(date, label, amount, currency, investment id)] for investments paying out between today and end."""
     from .investments import summarize
     from .models import Investment
     out = []
@@ -58,7 +58,25 @@ def _maturities(user, today, end):
         else:
             continue
         if today <= d <= end and amount > 0:
-            out.append((d, inv.name, _m(amount), inv.currency))
+            out.append((d, inv.name, _m(amount), inv.currency, inv.id))
+    return out
+
+
+KIND_LABEL = {"rd": "RD", "fd": "FD", "chit": "Chit", "insurance": "Policy"}
+
+
+def _deposits(user, today, cur, linked):
+    """Investments that can pay into the account, for the picker."""
+    from .investments import summarize
+    from .models import Investment
+    out = []
+    for inv in Investment.objects.filter(user=user, is_active=True, kind__in=KIND_LABEL).order_by("currency", "name"):
+        s = summarize(inv, today)
+        out.append({"id": inv.id, "name": inv.name, "type": KIND_LABEL[inv.kind], "currency": inv.currency,
+                    "maturity_date": s.get("maturity_date") or s.get("end_date"),
+                    "maturity": s.get("maturity") or (str(inv.maturity_value) if inv.maturity_value else None),
+                    "matured": bool(s.get("matured")),
+                    "linked": inv.id in linked if linked is not None else inv.currency == cur})
     return out
 
 
@@ -119,7 +137,16 @@ def build(user, today=None):
         k = (e["date"].year, e["date"].month)
         by_month.setdefault(k, []).append(e)
     cal, y, m = {}, today.year, today.month
-    india = Decimal(home.balance) if home else None
+    india = Decimal(home.balance) - Decimal(home.od_used) if home else None
+    linked = set(home.investments.values_list("id", flat=True)) if home else set()
+    picked = bool(home and home.deposits_picked)
+
+    def into_home(c, inv_id):
+        """Pays into the account: picked by the user (none picked: every one in its currency)."""
+        return (inv_id in linked and (c == cur or (c == "CAD" and rate))) if picked else c == cur
+
+    def to_home(amount, c):
+        return amount if c == cur else _m(amount * rate)          # a Canadian one picked: converted
     while date(y, m, 1) <= end:
         rows = by_month.get((y, m), [])
         tot = {"income": D0, "bills": D0, "debts": D0, "saving": D0, "to_india": D0}
@@ -150,7 +177,8 @@ def build(user, today=None):
         if home is not None:
             start = india
             transfer_in = Decimal(home.monthly_transfer) if fixed else inr_out
-            mat = sum((a for d, _, a, c in matures if c == cur and (d.year, d.month) == (y, m)), D0)
+            mat = sum((to_home(a, c) for d, _, a, c, i in matures
+                       if into_home(c, i) and (d.year, d.month) == (y, m)), D0)
             interest = _m(-india * Decimal(home.od_rate) / 100 / 12) if india < 0 and home.od_rate else D0
             india = india + transfer_in + mat - inr_out - interest
             row["india"] = {"start": _m(start), "transfers_in": _m(transfer_in), "maturities": _m(mat),
@@ -211,9 +239,9 @@ def build(user, today=None):
                 if Decimal(v) > 0 and Decimal(b.get(i, 0)) <= 0 and i in debts:
                     marks.append({"date": date(k[0], k[1], 1).isoformat(), "text": f"{debts[i].name} paid off", "kind": "debt"})
         prev = b
-    for d, name, amount, c in matures:
+    for d, name, amount, c, i in matures:
         marks.append({"date": d.isoformat(), "text": f"{name} pays out {'₹' if c == 'INR' else '$' if c == 'CAD' else c + ' '}{amount:,.0f}"
-                      + (" into the India account" if home and c == cur else ""), "kind": "matures"})
+                      + (f" into {home.name}" if home and into_home(c, i) else ""), "kind": "matures"})
     from .away import booked
     for left, back, dest in booked(user, today, end):
         marks.append({"date": left.isoformat(), "text": f"Away to {dest} until {back:%b} {back.day} (no pay those days)", "kind": "trip"})
@@ -222,6 +250,12 @@ def build(user, today=None):
     for x in marks:
         if (x["date"][:7], x["text"]) not in seen:
             seen.add((x["date"][:7], x["text"]))
+            # What you'd have then: the bank (and India account) at the end of that month.
+            at = cal.get((int(x["date"][:4]), int(x["date"][5:7])))
+            if at:
+                x["bank"] = _s(at["canada_end"])
+                if at.get("india"):
+                    x["india"] = _s(at["india"]["end"])
             uniq.append(x)
 
     return {
@@ -230,7 +264,9 @@ def build(user, today=None):
             "id": home.id, "name": home.name, "currency": home.currency, "balance": _s(home.balance),
             "balance_date": home.balance_date.isoformat() if home.balance_date else None,
             "od_limit": _s(home.od_limit), "od_rate": str(home.od_rate), "transfer_mode": home.transfer_mode,
-            "monthly_transfer": _s(home.monthly_transfer) if home.monthly_transfer is not None else None},
+            "monthly_transfer": _s(home.monthly_transfer) if home.monthly_transfer is not None else None,
+            "od_used": _s(home.od_used), "net": _s(Decimal(home.balance) - Decimal(home.od_used)),
+            "investments": sorted(linked), "deposits": _deposits(user, today, cur, linked if picked else None)},
         "months": month_rows, "years": year_rows, "milestones": uniq,
         "assumptions": [
             "Pay and bills stay as they are today (no raises or price increases).",

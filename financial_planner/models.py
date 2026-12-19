@@ -517,6 +517,10 @@ class HomeAccount(models.Model):
     od_rate = models.DecimalField(max_digits=6, decimal_places=3, default=Decimal("0.000"))   # % a year
     transfer_mode = models.CharField(max_length=6, choices=TRANSFER_CHOICES, default="match")
     monthly_transfer = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)  # fixed, in its currency
+    od_used = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))   # drawn from the OD now
+    # The RDs, FDs, chits and policies that pay out into this account (none picked: every one in its currency).
+    investments = models.ManyToManyField("Investment", blank=True, related_name="home_accounts")
+    deposits_picked = models.BooleanField(default=False)          # the user chose them (none ticked = none)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

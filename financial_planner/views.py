@@ -658,8 +658,8 @@ class ForecastView(APIView):
 
 
 class HomeAccountView(APIView):
-    """The India account: PUT {balance, balance_date, od_limit, od_rate, transfer_mode,
-    monthly_transfer, name} creates or updates it; DELETE removes it."""
+    """The India account: PUT {name, balance, balance_date, od_used, od_limit, od_rate, transfer_mode,
+    monthly_transfer, investments: [ids paying into it]} creates or updates it; DELETE removes it."""
     permission_classes = [IsAuthenticated]
 
     def put(self, request):
@@ -670,7 +670,7 @@ class HomeAccountView(APIView):
         acc = HomeAccount.objects.filter(user=request.user).first() or HomeAccount(user=request.user)
         d = request.data
         try:
-            for f in ("balance", "od_limit", "od_rate"):
+            for f in ("balance", "od_limit", "od_rate", "od_used"):
                 if f in d and d[f] not in (None, ""):
                     v = _D(str(d[f]))
                     if not v.is_finite() or abs(v) >= 10 ** 12 or (f != "balance" and v < 0):
@@ -693,6 +693,13 @@ class HomeAccountView(APIView):
             from django.utils import timezone
             acc.balance_date = timezone.localdate()
         acc.save()
+        if isinstance(d.get("investments"), list):
+            from .models import Investment
+            ids = [int(i) for i in d["investments"] if str(i).isdigit()]
+            acc.investments.set(Investment.objects.filter(user=request.user, id__in=ids))
+            if not acc.deposits_picked:
+                acc.deposits_picked = True
+                acc.save(update_fields=["deposits_picked"])
         return Response(build(request.user))
 
     def delete(self, request):
