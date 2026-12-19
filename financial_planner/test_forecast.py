@@ -86,6 +86,11 @@ class ForecastTests(TestCase):
         self.assertEqual(find(r, "2027-03")["india"]["maturities"], "0.00")      # none ticked: none
         self.assertFalse(any(d["linked"] for d in r["home"]["deposits"]))
         self.assertIsNotNone(other)
+        # The OD is against the other FD: its payout comes in even though it isn't ticked, and the OD closes then.
+        r = api.put("/api/fp/home-account/", {"od_against": other.id}, format="json").data
+        self.assertEqual(r["home"]["od_ends"], "2027-03-01")
+        self.assertEqual(find(r, "2027-03")["india"]["maturities"], "40000.00")
+        self.assertTrue(any("OD on FD other bank closes" in m["text"] for m in r["milestones"]))
 
     def test_fixed_transfer(self, _fetch):
         HomeAccount.objects.create(user=self.user, balance=D("0"), transfer_mode="fixed", monthly_transfer=D("12500"))

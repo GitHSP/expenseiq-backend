@@ -524,6 +524,8 @@ class HomeAccount(models.Model):
     ACCOUNT_TYPES = [("savings", "Savings"), ("nre", "NRE savings"), ("nro", "NRO savings"), ("current", "Current")]
     account_type = models.CharField(max_length=10, choices=ACCOUNT_TYPES, default="savings")
     min_balance = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))   # the bank's minimum
+    # The FD the OD is taken against: when it matures the payout clears the OD and the OD closes.
+    od_against = models.ForeignKey("Investment", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

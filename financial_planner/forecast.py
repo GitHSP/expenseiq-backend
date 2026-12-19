@@ -140,10 +140,24 @@ def build(user, today=None):
     india = Decimal(home.balance) - Decimal(home.od_used) if home else None
     linked = set(home.investments.values_list("id", flat=True)) if home else set()
     picked = bool(home and home.deposits_picked)
+    od_fd = home.od_against if home and home.od_against_id and home.od_against.is_active else None
+    od_ends = None
+    if od_fd is not None:
+        from .investments import summarize
+        md = summarize(od_fd, today).get("maturity_date")
+        od_ends = date.fromisoformat(md) if md else None
 
     def into_home(c, inv_id):
         """Pays into the account: picked by the user (none picked: every one in its currency)."""
+        if od_fd is not None and inv_id == od_fd.id:
+            return c == cur or bool(c == "CAD" and rate)      # the payout clears the OD in this account
         return (inv_id in linked and (c == cur or (c == "CAD" and rate))) if picked else c == cur
+
+    def od_limit_in(y, m):
+        """The OD limit that month: none once the FD it's taken against has matured."""
+        if od_ends is not None and (y, m) >= (od_ends.year, od_ends.month):
+            return D0
+        return Decimal(home.od_limit)
 
     def to_home(amount, c):
         return amount if c == cur else _m(amount * rate)          # a Canadian one picked: converted
@@ -183,7 +197,7 @@ def build(user, today=None):
             india = india + transfer_in + mat - inr_out - interest
             row["india"] = {"start": _m(start), "transfers_in": _m(transfer_in), "maturities": _m(mat),
                             "payments": _m(inr_out), "od_interest": interest, "end": _m(india),
-                            "over_od": bool(india < -Decimal(home.od_limit)),
+                            "over_od": bool(india < -od_limit_in(y, m)),
                             "below_min": bool(Decimal(home.min_balance) > 0 and min(start, india) < Decimal(home.min_balance))}
         cal[(y, m)] = row
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
@@ -246,6 +260,13 @@ def build(user, today=None):
     from .away import booked
     for left, back, dest in booked(user, today, end):
         marks.append({"date": left.isoformat(), "text": f"Away to {dest} until {back:%b} {back.day} (no pay those days)", "kind": "trip"})
+    if od_fd is not None and od_ends is not None and today <= od_ends <= end:
+        after = cal.get((od_ends.year, od_ends.month), {}).get("india")
+        short = after is not None and Decimal(after["end"]) < 0
+        marks.append({"date": od_ends.isoformat(), "kind": "warn" if short else "ends",
+                      "text": f"The OD on {od_fd.name} closes as the FD matures" +
+                              (f": the payout doesn't clear it, ₹{-Decimal(after['end']):,.0f} still owed" if short
+                               else "; the payout clears what's used")})
     if home is not None and Decimal(home.min_balance) > 0:
         first = next(((k, r) for k, r in sorted(cal.items()) if r["india"]["below_min"]), None)
         if first:
@@ -271,7 +292,8 @@ def build(user, today=None):
             "balance_date": home.balance_date.isoformat() if home.balance_date else None,
             "od_limit": _s(home.od_limit), "od_rate": str(home.od_rate), "transfer_mode": home.transfer_mode,
             "monthly_transfer": _s(home.monthly_transfer) if home.monthly_transfer is not None else None,
-            "od_used": _s(home.od_used), "account_type": home.account_type, "min_balance": _s(home.min_balance), "net": _s(Decimal(home.balance) - Decimal(home.od_used)),
+            "od_used": _s(home.od_used), "od_against": od_fd.id if od_fd else None,
+            "od_ends": od_ends.isoformat() if od_ends else None, "account_type": home.account_type, "min_balance": _s(home.min_balance), "net": _s(Decimal(home.balance) - Decimal(home.od_used)),
             "investments": sorted(linked), "deposits": _deposits(user, today, cur, linked if picked else None)},
         "months": month_rows, "years": year_rows, "milestones": uniq,
         "assumptions": [

@@ -681,6 +681,11 @@ class HomeAccountView(APIView):
                 acc.monthly_transfer = None if v in (None, "") else _D(str(v))
                 if acc.monthly_transfer is not None and (acc.monthly_transfer < 0 or not acc.monthly_transfer.is_finite()):
                     raise ValueError("monthly_transfer")
+            if "od_against" in d:
+                from .models import Investment
+                v = d["od_against"]
+                acc.od_against = (Investment.objects.filter(user=request.user, pk=int(v)).first()
+                                  if v not in (None, "") and str(v).isdigit() else None)
             if d.get("account_type") in dict(HomeAccount.ACCOUNT_TYPES):
                 acc.account_type = d["account_type"]
             if d.get("transfer_mode") in ("match", "fixed"):
