@@ -1070,9 +1070,50 @@ def get_review(user, **kwargs):
     """Review: duplicates, statement rows not counted, and merchants needing a category or a decision."""
     from expenses.review import analyse
     r = analyse(user)
-    for g in r["to_review"]:
-        g["ids"] = g["ids"][:200]
-    return {"ok": True, **r}
+    groups = r["to_review"]
+    slim = lambda g: {**{k: g[k] for k in ("kind", "merchant", "total", "count", "first", "last", "generic",
+                                           "suggested", "suggested_by")}, "ids": g["ids"][:200]}
+    return {"ok": True, **{k: v for k, v in r.items() if k not in ("to_review", "recheck")},
+            "to_review_count": len(groups),
+            "with_a_suggestion": sum(1 for g in groups if g["suggested"]),
+            "to_review": [slim(g) for g in groups[:15]],
+            "misfiled_found_by_check": [{k: i[k] for k in ("merchant", "current", "suggested", "count", "total")}
+                                        for i in r["recheck"][:15]],
+            "misfiled_count": len(r["recheck"]),
+            "note": ("Don't list every item back to the user: give the counts and a few examples, and send them to "
+                     "Accounts → Review, where each merchant has a suggested category and 'Accept all'. To go through "
+                     "everything, use check_categories; to apply suggestions after the user says yes, "
+                     "accept_category_suggestions.")}
+
+
+def check_categories(user, **kwargs):
+    """Aurora goes through every merchant: suggests categories for those left as Other and
+    flags merchants that look filed under the wrong category. Nothing is changed."""
+    from expenses.review import analyse, to_review
+    from expenses.review_suggest import add_suggestions, ai_available, ai_suggest, recheck
+    if not ai_available(user):
+        return {"ok": False, "message": "Category checks need Aurora switched on for this account."}
+    try:
+        filled = ai_suggest(user, add_suggestions(user, to_review(user)))
+        flagged = recheck(user)
+    except RuntimeError as e:
+        return {"ok": False, "message": str(e)}
+    r = analyse(user)
+    return {"ok": True, "suggested_for_other": filled,
+            "left_as_other_with_suggestion": sum(1 for g in r["to_review"] if g["kind"] == "uncategorized" and g["suggested"]),
+            "left_without_suggestion": sum(1 for g in r["to_review"] if not g["suggested"]),
+            "misfiled": [{k: i[k] for k in ("merchant", "current", "suggested", "count", "total")} for i in r["recheck"][:25]],
+            "misfiled_count": len(r["recheck"]),
+            "note": "Nothing is changed yet. Summarise, then ask before accept_category_suggestions. "
+                    "They can also accept one by one in Accounts → Review."}
+
+
+def accept_category_suggestions(user, merchants=None, **kwargs):
+    """Apply the waiting category suggestions (all, or only these merchants). Only after the user says yes."""
+    from expenses.review_suggest import accept_suggestions
+    names = [str(m) for m in merchants] if isinstance(merchants, list) and merchants else None
+    n = accept_suggestions(user, names)
+    return {"ok": True, "message": f"Sorted {n} merchant{'s' if n != 1 else ''}; future statements follow the same categories."}
 
 
 def resolve_review(user, action, ids=None, category="", merchant="", remember=True, **kwargs):
@@ -1918,7 +1959,7 @@ TOOL_HANDLERS = {
     "show_chart": show_chart, "plan_vacation": plan_vacation,
     "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
     "check_premiums": check_premiums,
-    "get_forecast": get_forecast, "get_review": get_review, "resolve_review": resolve_review, "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
+    "get_forecast": get_forecast, "get_review": get_review, "resolve_review": resolve_review, "check_categories": check_categories, "accept_category_suggestions": accept_category_suggestions, "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -1976,7 +2017,7 @@ MUTATING_TOOLS = {
     "add_rule", "delete_rule", "set_budget", "delete_budget", "remember", "forget",
     "update_investment_value", "add_chit_payment", "add_goal", "add_to_goal", "delete_goal",
     "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
-    "fix_shortfall", "undo_shortfall_fix", "resolve_review",
+    "fix_shortfall", "undo_shortfall_fix", "resolve_review", "accept_category_suggestions",
     "add_trip", "update_trip", "update_bank_balance", "set_card_usage_plan", "add_credit_score",
 }
 
@@ -2338,6 +2379,23 @@ TOOL_SCHEMAS = [
                         "and money out of a bank account that wasn't saved as anything - grouped by merchant across "
                         "all months, plus whether statements-only is on."),
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "check_categories",
+        "description": ("Go through every merchant on the statements: suggest a category for each one left as 'Other', "
+                        "and flag merchants filed under a clearly wrong category. Uses AI, so only when the user asks to "
+                        "check, fix or sort their categories. Changes nothing: summarise what it found and ask before "
+                        "accept_category_suggestions."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "accept_category_suggestions",
+        "description": ("Apply the waiting category suggestions (from get_review / check_categories): every one, or only "
+                        "the merchants listed. Each becomes a rule, so future statements follow it. Only after the user "
+                        "says yes."),
+        "input_schema": {"type": "object", "properties": {
+            "merchants": {"type": "array", "items": {"type": "string"},
+                          "description": "Only these merchant names. Leave out for all of them."}}},
     },
     {
         "name": "resolve_review",

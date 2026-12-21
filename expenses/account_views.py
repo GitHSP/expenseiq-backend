@@ -628,6 +628,44 @@ class ReviewView(APIView):
     def post(self, request):
         from .review import analyse, resolve
         d = request.data
+        if d.get("action") == "suggest":
+            from .review_suggest import add_suggestions, ai_available, ai_suggest
+            from .review import to_review
+            if not ai_available(request.user):
+                return Response({"error": "Suggestions from Aurora aren't switched on for you."}, status=status.HTTP_403_FORBIDDEN)
+            try:
+                n = ai_suggest(request.user, add_suggestions(request.user, to_review(request.user)))
+            except RuntimeError as e:
+                return Response({"error": str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response({**analyse(request.user),
+                             "message": f"Aurora suggested {n} more." if n else "Aurora wasn't sure about the rest: pick those yourself."})
+        if d.get("action") == "recheck":
+            from .review_suggest import ai_available, recheck
+            if not ai_available(request.user):
+                return Response({"error": "Checks by Aurora aren't switched on for you."}, status=status.HTTP_403_FORBIDDEN)
+            try:
+                n = recheck(request.user)
+            except RuntimeError as e:
+                return Response({"error": str(e)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response({**analyse(request.user),
+                             "message": f"Aurora found {n} merchant{'s' if n != 1 else ''} that look misfiled." if n
+                             else "Aurora checked every merchant: the categories look right."})
+        if d.get("action") == "recheck_accept_all":
+            from .review_suggest import recheck_answer, recheck_saved
+            n = sum(1 for i in recheck_saved(request.user) if recheck_answer(request.user, i["merchant"], True)["ok"])
+            return Response({**analyse(request.user), "message": f"Moved {n} merchant{'s' if n != 1 else ''} to the suggested categories."})
+        if d.get("action") in ("recheck_accept", "recheck_keep"):
+            from .review_suggest import recheck_answer
+            r = recheck_answer(request.user, d.get("merchant") or "", d.get("action") == "recheck_accept",
+                               category=d.get("category") or "")
+            if not r["ok"]:
+                return Response({"error": r["message"]}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({**analyse(request.user), "message": r["message"]})
+        if d.get("action") == "accept_all":
+            from .review_suggest import accept_all
+            items = d.get("items") if isinstance(d.get("items"), list) else []
+            n = accept_all(request.user, items[:500])
+            return Response({**analyse(request.user), "message": f"Sorted {n} merchant{'s' if n != 1 else ''}."})
         r = resolve(request.user, d.get("action"), ids=d.get("ids") or [], category=d.get("category") or "",
                     merchant=str(d.get("merchant") or "")[:200], remember=d.get("remember", True) is not False)
         if not r["ok"]:

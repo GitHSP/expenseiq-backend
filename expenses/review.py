@@ -143,12 +143,14 @@ def analyse(user):
     from .statements_only import is_on, preview
     dups = duplicates(user)
     missing = not_counted(user)
-    review = to_review(user)
+    from .review_suggest import add_suggestions, ai_available, recheck_saved
+    review = add_suggestions(user, to_review(user))
     so = preview(user)
     return {
         "statements_only": {"on": so["on"], "typed_in": so["typed_in"], "typed_in_total": so["typed_in_total"],
                             "from_statements": so["from_statements"], "pending": so["pending"]},
-        "duplicates": dups, "not_counted": missing, "to_review": review,
+        "duplicates": dups, "not_counted": missing, "to_review": review, "ai_suggest": ai_available(user),
+        "recheck": recheck_saved(user),
         "count": len(dups) + len(missing) + len(review) + (0 if is_on(user) or not so["typed_in"] else 1),
     }
 
