@@ -405,6 +405,34 @@ def _planned_items(user, year=None, month=None, balances=None):
             row["original_amount"], row["original_currency"] = None, ""
         return desired, top_debt
 
+    # The surplus first takes any card at 90%+ of its limit to just under 90% (the
+    # fullest first: a maxed-out card weighs most on the credit score), as the usage
+    # plan does; what's left goes to the avalanche target below.
+    from .usage_plan import MAXED_OUT, statement_floor as _floor
+    from decimal import ROUND_DOWN, ROUND_UP
+    def card_row(debt):
+        return next((f for _, f in desired
+                     if f["category"] == "debt_min" and f.get("linked_debt") is not None and f["linked_debt"].id == debt.id), None)
+    cards = [d for d in debts if d.debt_type == "credit_card" and d.credit_limit and card_row(d) is not None]
+    def after(d):
+        fl = _floor(d, interest_in_balance=balances is not None)
+        return d.current_balance + (fl["interest"] if fl else Decimal("0")) - card_row(d)["amount"]
+    for debt in sorted(cards, key=lambda d: -(after(d) / d.credit_limit)):
+        if surplus <= 0:
+            break
+        under = (debt.credit_limit * MAXED_OUT / 100).quantize(Decimal("1"), rounding=ROUND_DOWN) - 1
+        if after(debt) * 100 < debt.credit_limit * MAXED_OUT:
+            continue
+        row = card_row(debt)
+        extra = min(surplus, max(after(debt) - under, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP),
+                    debt.current_balance - row["amount"])
+        if extra <= 0:
+            continue
+        row["amount"] += extra
+        row["label"] = f"{debt.name} payment (to get under {MAXED_OUT:.0f}% of the limit)"
+        row["original_amount"], row["original_currency"] = None, ""
+        surplus -= extra
+
     # A 0% debt only gets the extra when the user put it first themselves
     # (e.g. money borrowed from a friend); highest-interest-first skips it.
     own_order = any(d.priority is not None for d in debts)
@@ -458,7 +486,10 @@ def preview_next_month(user, today=None):
     income, payments, extra, extra_to = [], [], Decimal("0.00"), []
     # A third biweekly (fifth weekly) paycheque a couple of months a year: a bonus.
     extra_pay = sum((a for _, a in extra_paycheques(user, desired)), Decimal("0.00"))
+    per_debt = {}                                # debt id -> everything planned to it (minimum + extra)
     for (kind, *_), f in desired:
+        if f.get("linked_debt") is not None and f["category"] in ("debt_min", "debt_extra"):
+            per_debt[f["linked_debt"].id] = per_debt.get(f["linked_debt"].id, Decimal("0.00")) + f["amount"]
         if kind == "debt_extra":
             extra += f["amount"]
             extra_to.append(f["linked_debt"].name)
@@ -473,7 +504,7 @@ def preview_next_month(user, today=None):
     payments_total = sum((r["amount"] for r in payments), Decimal("0.00"))
     return {
         "year": year, "month": month,
-        "income": income, "payments": payments,
+        "income": income, "payments": payments, "per_debt": per_debt,
         "income_total": income_total, "payments_total": payments_total,
         "left_over": income_total - payments_total,
         "extra_paycheques": extra_pay,

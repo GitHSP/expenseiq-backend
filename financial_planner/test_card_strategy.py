@@ -31,6 +31,32 @@ class CardStrategyTests(TestCase):
         items = self.items()
         self.assertEqual(items[("Store Card", "debt_extra")], Decimal("875.00"))     # the rest of its balance after the minimum
         self.assertNotIn(("Visa", "debt_extra"), items)
+        # Visa is at 95%: the surplus first gets it just under 90% (950 - 30 - 21 = 899).
+        self.assertEqual(items[("Visa", "debt_min")], Decimal("51.00"))
+
+    def test_avalanche_cards_under_90_only_from_what_is_left(self):
+        RecurringItem.objects.filter(user=self.user, label="Pay").update(amount=60)   # 5 left after the minimums
+        items = self.items()
+        self.assertEqual(items[("Visa", "debt_min")], Decimal("35.00"))               # only the 5 that's left
+        self.assertEqual(items.get(("Store Card", "debt_extra"), Decimal("0")), Decimal("0"))   # nothing left for it
+
+    def test_next_month_says_what_extra_gets_each_card_under_90(self):
+        from .usage_plan import card_status
+        RecurringItem.objects.filter(user=self.user, label="Pay").update(amount=55)   # nothing left over
+        Debt.objects.filter(id=self.lo.id).update(current_balance=990)
+        self.items()
+        nm = card_status(self.user, timezone.localdate())["next_month"]
+        rows = {r["name"]: r for r in nm["cards"]}
+        total = Decimal("0")
+        for name, r in rows.items():
+            after, extra = Decimal(r["after_planned_payments"]), Decimal(r["extra_to_get_under_90"])
+            self.assertEqual(Decimal(r["start_of_next_month"]) - Decimal(r["planned_next_month"]), after)
+            self.assertLess((after - extra) * 100, Decimal("1000") * 90, name)      # under 90% after the extra
+            if extra:
+                self.assertGreaterEqual((after - extra + 1) * 100, Decimal("1000") * 90 - 100, name)   # and not much more
+            total += extra
+        self.assertGreater(Decimal(rows["Visa"]["extra_to_get_under_90"]), 0)
+        self.assertEqual(Decimal(nm["extra_to_get_all_under_90"]), total)
 
     def test_usage_mode_pays_each_card_its_planned_amount_in_one_line(self):
         UsageTarget.objects.create(user=self.user, month=self.month, target=90)

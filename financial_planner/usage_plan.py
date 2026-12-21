@@ -310,21 +310,35 @@ def next_month_cards(user, today, cards):
     pending = still_to_come_off(user, today)
     start = projected_balances(user, today)
     nxt = preview_next_month(user, today)
+    planned = nxt.get("per_debt", {})
     rows = []
     for c in cards:
         if not c.credit_limit:
             continue
         left = pending.get(c.id, [])
         owed = c.current_balance - sum((a for _, a, _ in left), Decimal("0.00"))
+        begin = start.get(c.id, c.current_balance)
+        after = max(begin - planned.get(c.id, Decimal("0.00")), Decimal("0.00"))
+        under = (c.credit_limit * MAXED_OUT / 100).quantize(Decimal("1"), rounding=ROUND_DOWN) - 1
         rows.append({"name": c.name, "balance_now": str(c.current_balance),
                      "still_to_pay_this_month": [{"label": l, "amount": str(a), "ticked": t} for l, a, t in left],
-                     "interest": str((start.get(c.id, c.current_balance) - max(owed, Decimal("0.00"))).quantize(Decimal("0.01"))),
-                     "start_of_next_month": str(start.get(c.id, c.current_balance))})
+                     "interest": str((begin - max(owed, Decimal("0.00"))).quantize(Decimal("0.01"))),
+                     "start_of_next_month": str(begin),
+                     "planned_next_month": str(planned.get(c.id, Decimal("0.00"))),
+                     "after_planned_payments": str(after.quantize(Decimal("0.01"))),
+                     "usage_after_planned": float(round(after / c.credit_limit * 100, 1)),
+                     # Paying this much more (from anywhere) gets it just under 90% of the limit.
+                     "extra_to_get_under_90": str(max(after - under, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP))})
     pays = [{"label": r["label"], "amount": str(r["amount"]), "due_day": r["due_day"]}
             for r in nxt["payments"] if r["category"] in ("debt_min", "debt_extra")]
     return {"month": f"{nxt['year']}-{nxt['month']:02d}", "cards": rows, "payments": pays,
             "usage": nxt["card_usage"],
-            "note": ("Next month starts from today's balances less this month's card payments still to come off "
+            "extra_to_get_all_under_90": str(sum((Decimal(r["extra_to_get_under_90"]) for r in rows), Decimal("0"))),
+            "note": ("extra_to_get_under_90: paid on top of the Planner's payment next month (from savings, a gift, "
+                     "anywhere), it gets that card just under 90% of its limit (next month's own interest not "
+                     "included, so round up a little). When it's paid, record it with add_extra_payment: the "
+                     "balance drops and the bank's cash flow isn't changed. "
+                     "Next month starts from today's balances less this month's card payments still to come off "
                      "(if one was already paid and the balance already shows it, tick it with "
                      "balance_already_updated so it isn't taken off twice), plus a month's interest.")}
 

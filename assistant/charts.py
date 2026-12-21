@@ -23,6 +23,7 @@ KINDS = {
     "net_worth": "Net worth month by month",
     "category_by_month": "One category's spending month by month, bank and cards (from statements)",
     "matching_by_month": "Money out to anything whose name matches some text, month by month (from statements)",
+    "cards_under_90": "Each card's usage next month after the Planner's payment, and with the extra that gets it under 90%",
 }
 MAX_POINTS = 120
 
@@ -219,6 +220,34 @@ def card_usage(user, today, **_):
             "data": rows, "unit": "%", "note": "Of all your card limits together. Under 30% usually helps your credit score."}
 
 
+def cards_under_90(user, today, **_):
+    """Next month, card by card: usage after the Planner's payment, and with the extra
+    (paid from anywhere) that gets it just under 90% of the limit."""
+    from financial_planner.usage_plan import card_status
+    cs = card_status(user, today) or {}
+    nm = cs.get("next_month") or {}
+    limits = {c["name"]: Decimal(c["limit"]) for c in cs.get("cards") or [] if c.get("limit")}
+    rows = []
+    for r in nm.get("cards") or []:
+        limit = limits.get(r["name"])
+        if not limit:
+            continue
+        after, extra = Decimal(r["after_planned_payments"]), Decimal(r["extra_to_get_under_90"])
+        rows.append({"label": r["name"], "planner": _f(r["usage_after_planned"]),
+                     "with_extra": _f((after - extra) / limit * 100), "extra": _f(extra)})
+    if not rows:
+        return None
+    total = Decimal(nm.get("extra_to_get_all_under_90") or 0)
+    month = _label(nm["month"]) if nm.get("month") else "next month"
+    return {"type": "bar", "title": f"Card usage in {month}", "x": "label",
+            "series": [{"key": "planner", "name": "After the Planner's payment"},
+                       {"key": "with_extra", "name": "With the extra"}],
+            "data": sorted(rows, key=lambda r: -r["planner"]), "unit": "%", "ref": {"value": 90, "label": "90%"},
+            "headline": {"label": "Extra to get every card under 90%", "text": money_text(total) if total else "None needed",
+                         "sub": ", ".join(f"{r['label']} {money_text(Decimal(str(r['extra'])))}" for r in rows if r["extra"])},
+            "note": "Next month's own interest isn't included, so pay a few dollars more."}
+
+
 def cash_flow(user, today, days=60, **_):
     from financial_planner.cashflow import build_cashflow
     days = max(14, min(int(days or 60), 180))
@@ -281,7 +310,8 @@ def net_worth(user, today, **_):
 BUILDERS = {"spending_by_month": spending_by_month, "spending_by_category": spending_by_category,
             "debts": debts, "debt_payoff": debt_payoff, "card_usage": card_usage, "cash_flow": cash_flow,
             "emergency_fund": emergency_fund, "net_worth": net_worth,
-            "category_by_month": category_by_month, "matching_by_month": matching_by_month}
+            "category_by_month": category_by_month, "matching_by_month": matching_by_month,
+            "cards_under_90": cards_under_90}
 
 
 def build_chart(user, kind, today=None, **params):

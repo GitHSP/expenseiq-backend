@@ -2345,11 +2345,13 @@ TOOL_SCHEMAS = [
                         "growing to its target), net_worth (by month), category_by_month (one `category`'s spending, "
                         "bank and cards, `months` back, default 12), matching_by_month (money out to anything whose "
                         "statement name contains `text`, e.g. 'remitly' or 'wise' for money sent abroad, whatever it was "
-                        "saved as; `months` back, default 12). At most 2 charts per reply."),
+                        "saved as; `months` back, default 12), cards_under_90 (each card's usage next month after the "
+                        "Planner's payment and with the extra that gets it under 90%, with the 90% line). "
+                        "At most 2 charts per reply."),
         "input_schema": {"type": "object", "properties": {
             "kind": {"type": "string", "enum": ["spending_by_month", "spending_by_category", "debts", "debt_payoff",
                                                 "card_usage", "cash_flow", "emergency_fund", "net_worth",
-                                                "category_by_month", "matching_by_month"]},
+                                                "category_by_month", "matching_by_month", "cards_under_90"]},
             "category": {"type": "string", "description": "category_by_month: the category's name, e.g. 'Food & Dining'."},
             "text": {"type": "string", "description": "matching_by_month: part of the statement name, e.g. 'remitly'."},
             "month": {"type": "string", "description": "spending_by_category: YYYY-MM, or 'last' for last month."},

@@ -404,6 +404,21 @@ class ChartTests(TestCase):
         self.assertEqual([(r["label"], r["spent"]) for r in m["data"]], [("Jan 26", 200.0), ("Feb 26", 0.0), ("Mar 26", 150.0)])
         self.assertIsNone(build_chart(self.user, "matching_by_month", today=self.today, text="zz"))
 
+    def test_cards_under_90_next_month(self):
+        from unittest import mock
+        from .charts import build_chart
+        Debt.objects.filter(user=self.user, name="Card").update(current_balance=Decimal("1980"))     # 99% of 2000
+        RecurringItem.objects.filter(user=self.user, label="Pay").update(amount=Decimal("1650"))   # little left over
+        with mock.patch("django.utils.timezone.localdate", return_value=self.today):
+            c = build_chart(self.user, "cards_under_90", today=self.today)
+        row = c["data"][0]
+        self.assertEqual(row["label"], "Card")
+        self.assertGreaterEqual(row["planner"], 90)
+        self.assertLess(row["with_extra"], 90)
+        self.assertGreater(row["extra"], 0)
+        self.assertEqual(c["ref"]["value"], 90)
+        self.assertTrue(c["headline"]["text"].startswith("$"))
+
     def test_chart_requests_and_charts_with_answers(self):
         r = self.ask("chart my spending by month")
         self.assertEqual(r["intent"], "chart")

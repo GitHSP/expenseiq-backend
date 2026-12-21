@@ -26,14 +26,14 @@ class ReminderTests(TestCase):
 
     def test_due_soon_skips_income_past_and_ticked(self):
         r = build_reminders(self.user, today=self.today, days=7)
-        self.assertEqual([d["label"] for d in r["due"]], ["Phone", "Card minimum payment"])
+        self.assertEqual([d["label"] for d in r["due"]], ["Phone", "Card payment (to get under 90% of the limit)"])
         self.assertEqual(r["due"][0]["days"], 2)
         plan, _ = get_or_create_month_plan(self.user, 2026, 3)
         phone = plan.checklist_items.get(label="Phone")
         phone.is_completed = True
         phone.save()
         r = build_reminders(self.user, today=self.today, days=7)
-        self.assertEqual([d["label"] for d in r["due"]], ["Card minimum payment"])
+        self.assertEqual([d["label"] for d in r["due"]], ["Card payment (to get under 90% of the limit)"])
 
     def test_month_end_rolls_into_next_month(self):
         r = build_reminders(self.user, today=date(2026, 3, 28), days=7)
