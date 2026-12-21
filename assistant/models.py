@@ -66,8 +66,11 @@ class Memory(models.Model):
     """Something the user told Aurora to keep in mind across chats (payday,
     salary, goals, which accounts are theirs). Only ever saved from the
     user's own words; shown to Aurora at the start of every chat."""
+    KINDS = [("fact", "Fact"), ("goal", "Goal"), ("matters", "What matters to them"), ("worry", "Worry"),
+             ("decision", "Decision"), ("preference", "Preference")]
     user       = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="assistant_memories")
     text       = models.CharField(max_length=300)
+    kind       = models.CharField(max_length=10, choices=KINDS, default="fact")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

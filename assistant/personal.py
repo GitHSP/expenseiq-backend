@@ -11,7 +11,7 @@ from expenses.rules import apply_rule
 from .insights import THEMES
 from .models import Memory
 
-MAX_MEMORIES = 40
+MAX_MEMORIES = 100
 
 
 # ── Rules ──
@@ -110,15 +110,25 @@ def delete_budget(user, label, **kwargs):
 
 # ── Memory ──
 
-def remember(user, fact, **kwargs):
+KIND_LABEL = {"goal": "Goal", "matters": "What matters to them", "worry": "Worry", "decision": "Decision",
+              "preference": "Preference"}
+
+
+def remember(user, fact, kind="fact", **kwargs):
     fact = " ".join(str(fact or "").split())[:300]
+    kind = kind if kind in dict(Memory.KINDS) else "fact"
     if len(fact) < 3:
         return {"ok": False, "message": "Nothing to remember."}
-    if Memory.objects.filter(user=user, text__iexact=fact).exists():
+    same = Memory.objects.filter(user=user, text__iexact=fact).first()
+    if same:
+        if same.kind != kind:
+            same.kind = kind
+            same.save(update_fields=["kind"])
         return {"ok": True, "message": "Already noted."}
     if Memory.objects.filter(user=user).count() >= MAX_MEMORIES:
-        return {"ok": False, "message": f"I can keep up to {MAX_MEMORIES} notes. Ask me to forget some first."}
-    Memory.objects.create(user=user, text=fact)
+        return {"ok": False, "message": f"I can keep up to {MAX_MEMORIES} notes. Ask me to forget some first, "
+                                        "or remove some under What Aurora knows."}
+    Memory.objects.create(user=user, text=fact, kind=kind)
     return {"ok": True, "message": f"Noted: {fact}"}
 
 
@@ -132,5 +142,12 @@ def forget(user, fact, **kwargs):
 
 
 def memory_lines(user):
-    """Notes for the start of every chat."""
-    return [m.text for m in Memory.objects.filter(user=user)[:MAX_MEMORIES]]
+    """Notes for the start of every chat, each with its kind ("Goal: ...")."""
+    return [f"{KIND_LABEL[m.kind]}: {m.text}" if m.kind in KIND_LABEL else m.text
+            for m in Memory.objects.filter(user=user)[:MAX_MEMORIES]]
+
+
+def memory_list(user):
+    """The notes as the "What Aurora knows" list shows them."""
+    return [{"id": m.id, "text": m.text, "kind": m.kind, "kind_label": KIND_LABEL.get(m.kind, "Fact"),
+             "saved": m.created_at.date().isoformat()} for m in Memory.objects.filter(user=user)[:MAX_MEMORIES]]
