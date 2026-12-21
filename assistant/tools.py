@@ -440,7 +440,7 @@ def update_debt(user, name, current_balance=None, annual_interest_rate=None,
         else:
             return {"ok": False, "needs_rate": True, "message": (
                 f"{debt.name} isn't kept in {cur} yet, so I need the rate: how many CAD is 1 {cur}? "
-                "(Your bank app or the currency box on the Dashboard shows it.)")}
+                "(Your bank app or the currency box on Home shows it.)")}
         if per <= 0:
             return {"ok": False, "message": "The rate must be more than 0."}
         try:
@@ -789,8 +789,8 @@ def get_exchange_rates(user, currencies=None, amount=None, from_currency=None, t
     if not rates:
         rates, source = _server_rates(user), "the app's saved rates"
     if not rates:
-        return {"ok": False, "message": "Couldn't get exchange rates right now. Ask the user to open the app's "
-                                         "Dashboard (it loads today's rates) and try again."}
+        return {"ok": False, "message": "Couldn't get exchange rates right now. Ask the user to open "
+                                         "Home in the app (it loads today's rates) and try again."}
     wanted = [c.upper() for c in (currencies or []) if isinstance(c, str)] or list(RATE_CURRENCIES)
     out = []
     for c in wanted:

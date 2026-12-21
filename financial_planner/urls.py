@@ -8,6 +8,7 @@ urlpatterns = [
     path('extra-paid/',         views.ExtraPaidView.as_view(),                   name='fp-extra-paid'),
     path('extra-paid/<int:pk>/', views.ExtraPaidView.as_view(),                  name='fp-extra-paid-one'),
     path('upcoming/',           views.UpcomingView.as_view(),                    name='fp-upcoming'),
+    path('today-money/',       views.TodayMoneyView.as_view(),                  name='fp-today-money'),
     path('not-on-statement/',  views.NotOnStatementView.as_view(),              name='fp-not-on-statement'),
     path('usage-plan/',        views.UsagePlanView.as_view(),                   name='fp-usage-plan'),
     path('credit/',             views.CreditScoreView.as_view(),                 name='fp-credit'),

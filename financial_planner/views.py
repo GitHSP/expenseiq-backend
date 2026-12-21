@@ -928,6 +928,17 @@ class UpcomingView(APIView):
         return Response(build_upcoming(request.user, local_now(request.user).date()))
 
 
+class TodayMoneyView(APIView):
+    """GET: the Dashboard's "Today" block: safe to spend now, the next payday, the
+    first day the bank goes below zero (if it does), and how full each card is."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .day_views import local_now
+        from .today_money import today_money
+        return Response(today_money(request.user, local_now(request.user).date()))
+
+
 class NotOnStatementView(APIView):
     """GET: this month's Planner payments ticked after the newest chequing statement
     (the Dashboard takes them off "Left this month" until the statement arrives)."""
