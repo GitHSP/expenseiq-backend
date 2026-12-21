@@ -540,6 +540,7 @@ LABEL_THEMES = [
     ("wifi", "phone & internet"), ("wi-fi", "phone & internet"),
 ]
 SHARED_THEMES = ("rent & housing", "utilities", "phone & internet")
+SEPARATE_BILLS = ("insurance", "subscriptions")
 
 
 def plan_vs_actual(user, month=None, **kwargs):
@@ -566,6 +567,19 @@ def plan_vs_actual(user, month=None, **kwargs):
     def in_month(t):
         return start <= t.date <= end
 
+    def theme_of(item):
+        if item["debt"] or item["category"] == "income":
+            return None
+        return next((t for key, t in LABEL_THEMES if key in item["label"].lower()), None)
+
+    # Several insurance policies (or subscriptions) are separate bills: each is matched
+    # to its own charge. A lone one still takes all of that kind's spending.
+    theme_count = {}
+    for item in items:
+        t = theme_of(item)
+        if t:
+            theme_count[t] = theme_count.get(t, 0) + 1
+
     for item in sorted(items, key=lambda i: -i["amount"]):
         planned, label = item["amount"], item["label"]
         is_income = item["category"] == "income"
@@ -576,7 +590,9 @@ def plan_vs_actual(user, month=None, **kwargs):
             matched = [t for t in txs if t.account_id == card.id and t.amount > 0 and in_month(t) and t.id not in used
                        and "payment" in f"{t.title} {t.description}".lower()]
             how = f"payments received on {card.name}"
-        theme = next((t for key, t in LABEL_THEMES if key in label.lower()), None) if not card and not is_income else None
+        theme = theme_of(item) if not card else None
+        if theme in SEPARATE_BILLS and theme_count.get(theme, 0) > 1:
+            theme = None
         if not matched and theme and theme in theme_owner:
             # Another planned item already covers this kind of spending.
             rows.append({"item": label, "category": item["category"], "theme": theme, "planned": _money(planned),

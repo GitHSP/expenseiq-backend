@@ -233,6 +233,22 @@ class PlanVsActualTests(Base):
         self.assertEqual(items["Gym"]["status"], "not found on statements")
         self.assertIsNone(r["shared_bills"])
 
+    def test_several_insurance_policies_each_find_their_own_charge(self):
+        # Three policies: the biggest used to take every insurance charge and the
+        # others showed "Not found".
+        from financial_planner.models import RecurringItem
+        from .advisor import plan_vs_actual
+        for label, amount, day in [("Northwind Insurance", 106, 27), ("Insurance", 85, 10), ("Harbor Insurance", "4.98", 21)]:
+            RecurringItem.objects.create(user=self.user, label=label, amount=amount, category="auto_debit", due_day=day)
+        st = self.chq.statements.first()
+        self.tx(st, date(2026, 9, 27), "Northwind Life", "-107.00", desc="NORTHWIND LIFE INSURANCE")
+        self.tx(st, date(2026, 9, 13), "Acme Life Prem", "-85.00", desc="ACME LIFE PREM")
+        self.tx(st, date(2026, 9, 21), "Harbor Insuranc", "-19.93", desc="HARBOR INSURANC")
+        items = {i["item"]: i for i in plan_vs_actual(self.user, month="2026-09")["items"]}
+        self.assertEqual(items["Northwind Insurance"]["actual"], "107.00")
+        self.assertEqual(items["Insurance"]["actual"], "85.00")
+        self.assertEqual(items["Harbor Insurance"]["actual"], "19.93")
+
     def test_roommates_paying_their_share(self):
         from .advisor import monthly_review, plan_vs_actual
         add_rule(self.user, "alex", treat_as="shared")

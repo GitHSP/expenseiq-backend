@@ -704,11 +704,26 @@ def add_checklist_item(user, label, amount=None, category="fixed_expense",
     }
 
 
-def toggle_checklist_item(user, label, balance_already_updated=False, **kwargs):
+def toggle_checklist_item(user, label, balance_already_updated=False, month=None, **kwargs):
     today = date.today()
-    plan = MonthlyPlan.objects.filter(user=user, year=today.year, month=today.month).first()
+    year, mon = today.year, today.month
+    if month:
+        try:
+            year, mon = (int(x) for x in str(month)[:7].split("-"))
+            if not 1 <= mon <= 12:
+                raise ValueError
+        except ValueError:
+            return {"ok": False, "message": "month must look like 2026-10."}
+        if (year, mon) > (today.year, today.month):
+            return {"ok": False, "message": "Only this month or an earlier one can be ticked."}
+    past = (year, mon) < (today.year, today.month)
+    plan = MonthlyPlan.objects.filter(user=user, year=year, month=mon).first()
     if not plan:
-        return {"ok": False, "message": "No checklist exists for this month yet. Try generate_checklist first."}
+        return {"ok": False, "message": (f"No checklist for {year}-{mon:02d}." if past else
+                                         "No checklist exists for this month yet. Try generate_checklist first.")}
+    # An earlier month: balances have moved on since, so ticking it doesn't change them.
+    if past:
+        balance_already_updated = True
 
     item, error = _find_one(plan.checklist_items.all(), "label", label, "checklist item")
     if error:
@@ -723,7 +738,7 @@ def toggle_checklist_item(user, label, balance_already_updated=False, **kwargs):
 
     return {
         "ok": True,
-        "message": f"Marked '{item.label}' as {state}.",
+        "message": f"Marked '{item.label}' as {state}" + (f" in {year}-{mon:02d} (balances not changed)." if past else "."),
         "item": ChecklistItemSerializer(item).data,
         "debt_updated": DebtSerializer(debt).data if debt else None,
         "fund_updated": EmergencyFundSerializer(fund).data if fund else None,
@@ -2911,13 +2926,15 @@ TOOL_SCHEMAS = [
             "debt payment reduces that debt's balance; ticking a savings item adds to the "
             "emergency fund — this happens automatically. balance_already_updated: the payment "
             "was made and the debt's balance was already set to after it, so tick it without lowering "
-            "the balance again."
+            "the balance again. month: YYYY-MM to tick an earlier month's item (default this month); "
+            "an earlier month's tick never changes balances."
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "label": {"type": "string", "description": "Label (or part of it) to find the checklist item."},
                 "balance_already_updated": {"type": "boolean"},
+                "month": {"type": "string", "description": "YYYY-MM, this month or earlier. Leave out for this month."},
             },
             "required": ["label"],
         },
