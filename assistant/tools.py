@@ -1015,13 +1015,14 @@ def plan_vacation(user, destination, start, end, travellers=1, ticket_per_person
                        "under your reply. Reply with the summary only; don't repeat the card's details."}
 
 
-def show_chart(user, kind, month=None, months=None, days=None, **kwargs):
+def show_chart(user, kind, month=None, months=None, days=None, category=None, text=None, **kwargs):
     """Draw one of the app's charts under the reply (assistant/charts.py builds it from
     the app's own figures). The data comes back too, so the reply can describe it."""
     from .charts import KINDS, build_chart
     if kind not in KINDS:
         return {"ok": False, "message": f"Unknown chart '{kind}'. Charts: {', '.join(KINDS)}."}
-    params = {k: v for k, v in (("month", month), ("months", months), ("days", days)) if v}
+    params = {k: v for k, v in (("month", month), ("months", months), ("days", days),
+                                ("category", category), ("text", text)) if v}
     chart = build_chart(user, kind, **params)
     if chart is None:
         return {"ok": False, "message": "There isn't enough data for that chart yet."}
@@ -2341,12 +2342,18 @@ TOOL_SCHEMAS = [
                         "default 6), spending_by_category (`month` YYYY-MM or 'last'), debts (owed per debt now), "
                         "debt_payoff (total debt until debt-free by the Planner), card_usage (card plan usage % and "
                         "targets), cash_flow (bank balance day by day, `days` ahead, default 60), emergency_fund (fund "
-                        "growing to its target), net_worth (by month). At most 2 charts per reply."),
+                        "growing to its target), net_worth (by month), category_by_month (one `category`'s spending, "
+                        "bank and cards, `months` back, default 12), matching_by_month (money out to anything whose "
+                        "statement name contains `text`, e.g. 'remitly' or 'wise' for money sent abroad, whatever it was "
+                        "saved as; `months` back, default 12). At most 2 charts per reply."),
         "input_schema": {"type": "object", "properties": {
             "kind": {"type": "string", "enum": ["spending_by_month", "spending_by_category", "debts", "debt_payoff",
-                                                "card_usage", "cash_flow", "emergency_fund", "net_worth"]},
+                                                "card_usage", "cash_flow", "emergency_fund", "net_worth",
+                                                "category_by_month", "matching_by_month"]},
+            "category": {"type": "string", "description": "category_by_month: the category's name, e.g. 'Food & Dining'."},
+            "text": {"type": "string", "description": "matching_by_month: part of the statement name, e.g. 'remitly'."},
             "month": {"type": "string", "description": "spending_by_category: YYYY-MM, or 'last' for last month."},
-            "months": {"type": "integer", "description": "spending_by_month: how many months back (2-12)."},
+            "months": {"type": "integer", "description": "spending_by_month / category_by_month / matching_by_month: months back (2-12)."},
             "days": {"type": "integer", "description": "cash_flow: days ahead (14-180)."}},
             "required": ["kind"]},
     },

@@ -374,8 +374,8 @@ class ChartTests(TestCase):
         from .charts import KINDS, build_chart
         for kind in KINDS:
             c = build_chart(self.user, kind, today=self.today)
-            if kind == "net_worth":
-                continue                                  # needs months of history
+            if kind in ("net_worth", "category_by_month", "matching_by_month"):
+                continue                                  # needs months of history / a category or name
             self.assertIsNotNone(c, kind)
             self.assertTrue(c["data"], kind)
             self.assertIn(c["type"], ("bar", "hbar", "line"), kind)
@@ -386,6 +386,23 @@ class ChartTests(TestCase):
         fund = build_chart(self.user, "emergency_fund", today=self.today)
         self.assertEqual(fund["data"][-1]["balance"], 500.0)      # reaches the target
         self.assertIsNone(build_chart(self.user, "nonsense", today=self.today))
+
+    def test_one_category_and_a_name_by_month(self):
+        from expenses.models import Account, Statement, StatementTransaction
+        from .charts import build_chart
+        c = build_chart(self.user, "category_by_month", today=self.today, category="household")
+        self.assertEqual([(r["label"], r["spent"]) for r in c["data"]], [("Feb 26", 300.0), ("Mar 26", 80.0)])
+        self.assertEqual(c["headline"]["value"], 380.0)
+        self.assertIsNone(build_chart(self.user, "category_by_month", today=self.today))
+        bank = Account.objects.create(user=self.user, name="Chequing", kind="chequing")
+        st = Statement.objects.create(user=self.user, account=bank, filename="s.pdf",
+                                      period_start=date(2026, 1, 1), period_end=date(2026, 3, 31))
+        for d, amt in ((date(2026, 1, 15), "-200"), (date(2026, 3, 2), "-150"), (date(2026, 3, 3), "50")):
+            StatementTransaction.objects.create(user=self.user, statement=st, account=bank, date=d, title="Sendmoney Co",
+                                                description="SENDMONEY CO TRANSFER", amount=Decimal(amt), kind="transfer")
+        m = build_chart(self.user, "matching_by_month", today=self.today, text="sendmoney")
+        self.assertEqual([(r["label"], r["spent"]) for r in m["data"]], [("Jan 26", 200.0), ("Feb 26", 0.0), ("Mar 26", 150.0)])
+        self.assertIsNone(build_chart(self.user, "matching_by_month", today=self.today, text="zz"))
 
     def test_chart_requests_and_charts_with_answers(self):
         r = self.ask("chart my spending by month")

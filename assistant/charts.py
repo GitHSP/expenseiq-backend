@@ -21,6 +21,8 @@ KINDS = {
     "cash_flow": "Bank balance day by day for the next weeks (Cash flow)",
     "emergency_fund": "The emergency fund growing to its target on the real deposit dates",
     "net_worth": "Net worth month by month",
+    "category_by_month": "One category's spending month by month, bank and cards (from statements)",
+    "matching_by_month": "Money out to anything whose name matches some text, month by month (from statements)",
 }
 MAX_POINTS = 120
 
@@ -85,6 +87,61 @@ def spending_by_month(user, today, months=6, **_):
     return {"type": "bar", "title": "Spending and income by month", "x": "label",
             "series": [{"key": "spent", "name": "Spent"}, {"key": "income", "name": "Income"}],
             "data": rows, "unit": "$", "note": "From your statements; this month is so far."}
+
+
+def _trim(rows, key):
+    while rows and not rows[0][key]:
+        rows.pop(0)
+    return rows
+
+
+def category_by_month(user, today, category=None, months=12, **_):
+    """A category's spending each month: bank rows plus what was bought on the cards."""
+    from .advisor import _month_figures
+    from .noticing import _card_categories
+    if not category:
+        return None
+    want = str(category).strip().lower()
+    rows = []
+    for ym in _months_back(today, max(2, min(int(months or 12), 12))):
+        bank = _month_figures(user, ym)["categories"]
+        cards = _card_categories(user, ym)
+        total = sum((v for c, v in bank.items() if c.lower() == want and c != "Credit card payment"), Decimal("0")) + \
+                sum((v for c, v in cards.items() if c.lower() == want), Decimal("0"))
+        rows.append({"label": _label(ym), "spent": _f(total)})
+    rows = _trim(rows, "spent")
+    if not rows or not any(r["spent"] for r in rows):
+        return None
+    name = str(category).strip()
+    return {"type": "bar", "title": f"{name} by month", "x": "label", "series": [{"key": "spent", "name": name}],
+            "data": rows, "unit": "$", "note": "From your statements (bank and cards); this month is so far.",
+            "headline": {"label": "Total", "value": round(sum(r["spent"] for r in rows), 2),
+                         "sub": f"over {len(rows)} months"}}
+
+
+def matching_by_month(user, today, text=None, months=12, **_):
+    """Money out to anything whose statement name has `text` (e.g. "remitly"), each month,
+    whatever it was saved as (a transfer abroad included)."""
+    from django.db.models import Q
+    from expenses.models import StatementTransaction
+    from .advisor import _month_bounds
+    t = str(text or "").strip()
+    if len(t) < 3:
+        return None
+    rows = []
+    for ym in _months_back(today, max(2, min(int(months or 12), 12))):
+        start, end = _month_bounds(ym)
+        qs = StatementTransaction.objects.filter(user=user, date__range=(start, end), amount__lt=0) \
+            .filter(Q(title__icontains=t) | Q(description__icontains=t))
+        rows.append({"label": _label(ym), "spent": _f(sum((-x.amount for x in qs), Decimal("0")))})
+    rows = _trim(rows, "spent")
+    if not rows or not any(r["spent"] for r in rows):
+        return None
+    return {"type": "bar", "title": f"Money out to \u201c{t}\u201d by month", "x": "label",
+            "series": [{"key": "spent", "name": t}], "data": rows, "unit": "$",
+            "note": "Every statement row whose name matches, from all your accounts; this month is so far.",
+            "headline": {"label": "Total", "value": round(sum(r["spent"] for r in rows), 2),
+                         "sub": f"over {len(rows)} months"}}
 
 
 def spending_by_category(user, today, month=None, **_):
@@ -223,7 +280,8 @@ def net_worth(user, today, **_):
 
 BUILDERS = {"spending_by_month": spending_by_month, "spending_by_category": spending_by_category,
             "debts": debts, "debt_payoff": debt_payoff, "card_usage": card_usage, "cash_flow": cash_flow,
-            "emergency_fund": emergency_fund, "net_worth": net_worth}
+            "emergency_fund": emergency_fund, "net_worth": net_worth,
+            "category_by_month": category_by_month, "matching_by_month": matching_by_month}
 
 
 def build_chart(user, kind, today=None, **params):
