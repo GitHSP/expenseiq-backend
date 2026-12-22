@@ -946,6 +946,18 @@ def plan_payoff(user, debts=None, by=None, monthly=None, extra=None, **kwargs):
     return out
 
 
+def make_debt_plan(user, first, start=None, extra=None, **kwargs):
+    """A full debt plan in the user's own order (assistant/debt_plan.py), shown as a card."""
+    from . import debt_plan
+    p = debt_plan.build(user, first, start=start, extra=extra)
+    if not p["ok"]:
+        return p
+    return {**p, "summary": debt_plan.summary(p), "chart": {"kind": "debt_plan_card", "plan": p},
+            "message": "The full plan (key numbers, the balance chart, each debt's payoff date, milestones, what each "
+                       "extra amount would do) is shown as a card under your reply. Don't repeat the card's tables; "
+                       "write the plan around it as the system prompt says."}
+
+
 # ── Investments (insurance, chits, RDs, FDs) and savings goals ──
 
 def _find_investment(queryset, name, label="investment"):
@@ -1962,7 +1974,7 @@ TOOL_HANDLERS = {
     "show_chart": show_chart, "plan_vacation": plan_vacation,
     "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
     "check_premiums": check_premiums,
-    "get_forecast": get_forecast, "get_review": get_review, "resolve_review": resolve_review, "check_categories": check_categories, "accept_category_suggestions": accept_category_suggestions, "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
+    "make_debt_plan": make_debt_plan, "get_forecast": get_forecast, "get_review": get_review, "resolve_review": resolve_review, "check_categories": check_categories, "accept_category_suggestions": accept_category_suggestions, "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -2335,6 +2347,23 @@ TOOL_SCHEMAS = [
                                 "label": {"type": "string"}, "amount": {"type": "number", "description": "CAD"}},
                                 "required": ["label", "amount"]}}},
             "required": ["destination", "start", "end"]},
+    },
+    {
+        "name": "make_debt_plan",
+        "description": ("Build a full debt payoff plan in the user's own order and show it as a professional card "
+                        "under the reply: key numbers, the first debt's balance chart (minimums only vs the plan), "
+                        "each debt's payoff date, milestones (debts finishing and their payments rolling into the "
+                        "plan), and what $50/$100/$200/$300 extra a month would do. Every debt keeps its minimum; "
+                        "from `start` the extra goes to `first`, then the next debt. Use it whenever the user asks "
+                        "for a plan to pay off a debt or debts in an order or from a month ('minimums to the cards, "
+                        "the rest to the education loan from August'). Read-only: it never changes the Planner."),
+        "input_schema": {"type": "object", "properties": {
+            "first": {"type": "array", "items": {"type": "string"},
+                      "description": "The debt(s) that get the extra first, in order, e.g. ['Education Loan']."},
+            "start": {"type": "string", "description": "YYYY-MM the plan starts (default this month)."},
+            "extra": {"type": "number", "description": "Extra a month on top of all minimums. Leave out to use the "
+                                                       "spare money the app calculates (none if they're short)."}},
+            "required": ["first"]},
     },
     {
         "name": "show_chart",
