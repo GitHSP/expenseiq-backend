@@ -404,6 +404,16 @@ class ChartTests(TestCase):
         self.assertEqual([(r["label"], r["spent"]) for r in m["data"]], [("Jan 26", 200.0), ("Feb 26", 0.0), ("Mar 26", 150.0)])
         self.assertIsNone(build_chart(self.user, "matching_by_month", today=self.today, text="zz"))
 
+    def test_debt_free_gives_the_planner_and_a_realistic_date(self):
+        from .charts import build_chart
+        reply = self.ask("When am I debt-free?")["reply"]
+        self.assertIn("By your Planner, you're debt-free by", reply)
+        self.assertIn("Realistically:", reply)
+        c = build_chart(self.user, "debt_payoff", today=self.today)
+        self.assertEqual([x["key"] for x in c["series"]], ["owed", "realistic"])
+        self.assertTrue(c["headline"]["sub"].startswith("Realistic:"))
+        self.assertEqual(c["data"][-1]["owed"], 0.0)
+
     def test_debt_plan_minimum_vs_extra_from_a_month(self):
         from .charts import build_chart
         c = build_chart(self.user, "debt_plan", today=self.today, debt="loan", start="2026-05", extra=100)

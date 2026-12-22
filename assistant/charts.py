@@ -177,24 +177,38 @@ def debts(user, today, **_):
 
 def debt_payoff(user, today, **_):
     from financial_planner.outlook import build_outlook
+    from .debt_plan import realistic
     o = build_outlook(user, today=today)
     if not o["has_debts"]:
         return None
     balances = o["scenarios"]["planner"].get("balances") or []
     if len(balances) < 2:
         return None
-    rows, y, m = [], today.year, today.month
-    for b in balances[:MAX_POINTS]:
-        rows.append({"label": date(y, m, 1).strftime("%b %y"), "owed": _f(b)})
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    r = realistic(user, today, o)
+    real = r["totals"] if r else []
+    n = max(len(balances), len(real))
+    step = max(1, -(-n // MAX_POINTS))
+    rows = []
+    for i in list(range(0, n, step)) + ([n - 1] if (n - 1) % step else []):
+        y, m = divmod(today.month - 1 + i, 12)
+        row = {"label": date(today.year + y, m + 1, 1).strftime("%b %y"),
+               "owed": _f(balances[i] if i < len(balances) else 0)}
+        if real:
+            row["realistic"] = _f(real[i] if i < len(real) else 0)
+        rows.append(row)
     s = o["scenarios"]["planner"]
     free = date.fromisoformat(s["date"]) if s.get("date") else None
-    return {"headline": ({"label": "Debt-free around", "text": f"{free:%b %Y}", "sub": f"{money_text(rows[0]['owed'])} in {rows[0]['label']}"}
+    real_text = (f"{r['date']:%b %Y}" if r["date"] else "not within 40 years") if r else None
+    series = [{"key": "owed", "name": "By your Planner"}] + ([{"key": "realistic", "name": "Realistic"}] if real else [])
+    return {"headline": ({"label": "Debt-free around", "text": f"{free:%b %Y}",
+                          "sub": f"Realistic: {real_text}" if real_text else f"{money_text(rows[0]['owed'])} in {rows[0]['label']}"}
                          if free else {"label": f"Owed in {rows[0]['label']}", "value": rows[0]["owed"]}),
-            "type": "line", "title": "Total debt by your Planner", "x": "label",
-            "series": [{"key": "owed", "name": "Owed"}], "data": rows, "unit": "$",
-            "note": ("By your Planner's payments, with interest. New spending isn't counted." if s.get("date") else
-                     "At the Planner's numbers the debts don't get paid off.")}
+            "type": "line", "title": "Total debt: your Planner vs realistic", "x": "label",
+            "series": series, "data": rows, "unit": "$",
+            "realistic": ({"date": real_text, "spare_per_month": r["spare"]} if r else None),
+            "note": ("Planner: its payments every month, with interest. Realistic: each debt's own payment plus only "
+                     "the money really left at your actual spending; freed-up payments go to your budget and savings. "
+                     "New card spending isn't counted.")}
 
 
 def card_usage(user, today, **_):

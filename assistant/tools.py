@@ -1944,7 +1944,15 @@ def get_debt_outlook(user, budget=None, target_months=None, extra_per_month=None
         months = 36
     out = build_outlook(user, target_months=months, budget=num(budget), whatif_extra=num(extra_per_month) or 0.0,
                         whatif_lump=num(lump_sum) or 0.0)
-    return {"ok": True, **out}
+    from django.utils import timezone
+    from .debt_plan import realistic
+    r = realistic(user, timezone.localdate(), out)
+    real = ({"debt_free": f"{r['date']:%B %Y}" if r["date"] else "not within 40 years",
+             "spare_per_month": r["spare"], "interest": r["interest"],
+             "how": "each debt's own payment plus only the money really left at actual spending (none if short); "
+                    "payments that end go to the budget and savings, not other debts"} if r else None)
+    return {"ok": True, **out, "realistic": real,
+            "note": "When saying when they'll be debt-free, give the Planner's date AND the realistic date, and why they differ."}
 
 
 def get_savings_overview(user, **kwargs):

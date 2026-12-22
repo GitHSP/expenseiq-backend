@@ -339,8 +339,24 @@ def debt_free(user, q, today):
     when = date.fromisoformat(s["date"])
     y, m = divmod(s["months"], 12)
     span = " ".join(p for p in (f"{y} year{'s' * (y != 1)}" if y else "", f"{m} month{'s' * (m != 1)}" if m else "") if p)
-    return (f"You're on track to be debt-free by {when:%B %Y}: {span} from now, paying {money(s['budget'])} a month "
+    text = (f"By your Planner, you're debt-free by {when:%B %Y}: {span} from now, paying {money(s['budget'])} a month "
             f"toward {money(o['total_debt'])} of debt, with about {money(s['interest'])} more in interest.")
+    from .debt_plan import realistic
+    r = realistic(user, today, o)
+    if r:
+        if r["spare"] < 0:
+            how = (f"at your actual spending you're about {money(-r['spare'])} a month short, so only the minimums get paid, "
+                   f"and money freed up when a debt ends goes to your budget and savings, not other debts")
+        else:
+            how = (f"at your actual spending about {money(r['spare'])} a month is left for extra, and money freed up when "
+                   f"a debt ends goes to your budget and savings, not other debts")
+        text += (f"\n\nRealistically: {r['date']:%B %Y}" if r["date"] else "\n\nRealistically: not within 40 years") + f" ({how})."
+        if not r["date"] or r["date"] > when:
+            text += (" Closing the gap and keeping new card spending flat moves you toward the Planner's date."
+                     if r["spare"] < 0 else " Keeping new card spending flat moves you toward the Planner's date.")
+        elif r["date"] < when:
+            text += " That's sooner than the Planner, if that spare money really goes to your debts."
+    return text
 
 
 def due(user, q, today):

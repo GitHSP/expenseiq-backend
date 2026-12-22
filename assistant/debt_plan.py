@@ -93,6 +93,24 @@ def spare_money(user, today):
         return None
 
 
+def realistic(user, today, outlook=None):
+    """The realistic path: every debt gets its own payment, plus only the spare money
+    the user really has (from actual spending, none if they're short). A payment that
+    ends isn't moved to other debts: the Planner moves that money elsewhere (savings)."""
+    from financial_planner.outlook import build_outlook
+    o = outlook or build_outlook(user, today=today)
+    debts = _debts(user)
+    if not debts:
+        return None
+    spare = round(o["basis"]["estimated_budget"] - o["debts_need"], 2)
+    order = sorted(debts, key=lambda d: (d.get("rank", 0), -d["rate"]))
+    r = run(debts, order, 0, max(spare, 0.0), rollover=False)
+    totals = [round(sum(h.values()), 2) for h in r["history"]]
+    months = (max(r["finish"].values()) + 1) if r["done"] and r["finish"] else None
+    return {"months": months, "date": _month(today, months - 1) if months else None, "spare": spare,
+            "extra": max(spare, 0.0), "interest": round(sum(r["interest"].values()), 2), "totals": totals}
+
+
 def build(user, first, start=None, extra=None, today=None):
     from django.utils import timezone
     today = today or timezone.localdate()
