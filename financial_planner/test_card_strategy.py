@@ -394,3 +394,16 @@ class DoubleMinimumsTests(TestCase):
         card = Debt.objects.get(name="Store Card")
         bad = self.client.put("/api/fp/usage-plan/", {"strategy": "double", "leftover_debt": card.id}, format="json")
         self.assertEqual(bad.status_code, 400)
+
+    def test_cards_already_paid_this_month_count_at_what_was_paid(self):
+        # Paid on avalanche first: the Store Card got the surplus. Switching to double
+        # minimums mid-month mustn't treat that money as still left over.
+        plan, _ = get_or_create_current_plan(self.user)
+        from .services import toggle_checklist_item
+        for item in plan.checklist_items.filter(linked_debt__debt_type="credit_card"):
+            toggle_checklist_item(item)
+        paid_cards = sum(i.amount for i in plan.checklist_items.filter(linked_debt__debt_type="credit_card", is_completed=True))
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        items = self.items()
+        left = Decimal("1000") - paid_cards - Decimal("150") - Decimal("50") - Decimal("200")
+        self.assertEqual(items["Study Loan"], Decimal("150.00") + max(left, Decimal("0")))

@@ -368,6 +368,25 @@ def _planned_items(user, year=None, month=None, balances=None):
                 amount=put, due_day=day, category="savings", is_auto_debit=False,
             )))
 
+    # Payments already ticked this month stay as they were paid (ticked items never
+    # change), so what's left over counts what was really paid, not what the plan
+    # would ask for now (e.g. after switching how the cards are paid mid-month).
+    ticked_elsewhere = Decimal("0.00")
+    if year and month:
+        from .models import ChecklistItem
+        paid = {}
+        for it in ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=year,
+                                               monthly_plan__month=month, is_completed=True).exclude(category="income"):
+            key = _generated_key(it)
+            if key is not None:
+                paid[key] = paid.get(key, Decimal("0.00")) + (it.paid_amount if it.paid_amount is not None else (it.amount or Decimal("0.00")))
+        keys = set()
+        for key, f in desired:
+            keys.add(key)
+            if key in paid and f["category"] != "income":
+                f["amount"] = paid[key]
+        ticked_elsewhere = sum((v for k, v in paid.items() if k not in keys), Decimal("0.00"))   # e.g. a card paid off since
+
     # Double minimums: every card pays twice its bank minimum (never more than it owes).
     if double:
         for debt in debts:
@@ -392,7 +411,7 @@ def _planned_items(user, year=None, month=None, balances=None):
     # Whatever is left after every planned payment goes to the avalanche target.
     income = sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
     outgoing = sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00"))
-    surplus = max(income - outgoing, Decimal("0.00"))
+    surplus = max(income - outgoing - ticked_elsewhere, Decimal("0.00"))
 
     top_debt = debts[0] if debts else None
 
