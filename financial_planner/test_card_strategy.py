@@ -407,3 +407,20 @@ class DoubleMinimumsTests(TestCase):
         items = self.items()
         left = Decimal("1000") - paid_cards - Decimal("150") - Decimal("50") - Decimal("200")
         self.assertEqual(items["Study Loan"], Decimal("150.00") + max(left, Decimal("0")))
+
+    def test_with_a_usage_target_only_the_difference_goes_to_the_loan(self):
+        # Cards 930 of 2000; a 30% target means 330 has to come off them this month.
+        UsageTarget.objects.create(user=self.user, month=month_start(timezone.localdate()), target=30)
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        items = self.items()
+        self.assertEqual(items["Store Card"], Decimal("50.00"))
+        self.assertEqual(items["Tiny Card"], Decimal("30.00"))
+        extra = items["Study Loan"] - Decimal("150.00")
+        # The card plan's 330 budget less the 80 of double minimums (rounded up by the plan).
+        self.assertGreaterEqual(extra, Decimal("250.00"))
+        self.assertLessEqual(extra, Decimal("252.00"))
+
+    def test_double_minimums_cover_the_target_so_no_extra(self):
+        UsageTarget.objects.create(user=self.user, month=month_start(timezone.localdate()), target=90)
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        self.assertEqual(self.items()["Study Loan"], Decimal("150.00"))

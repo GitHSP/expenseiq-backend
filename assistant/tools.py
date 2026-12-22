@@ -2266,8 +2266,9 @@ TOOL_SCHEMAS = [
                         "override it). '5% less every month from 90%' for a fixed few months -> step_down {start: 90, step: 5}. "
                         "strategy: how the Planner pays the cards beyond the minimums: 'avalanche' (all the surplus to the "
                         "highest-rate card), 'usage' (enough on each card to be under that month's target) or "
-                        "'double' (every card pays twice its bank minimum; what's left over goes to one debt that "
-                        "isn't a card, leftover_debt, default the highest-rate one; EMIs keep their own payments)."),
+                        "'double' (every card pays twice its bank minimum; what the usage plan would have paid the "
+                        "cards that month beyond that goes to one debt that isn't a card, leftover_debt, default the "
+                        "highest-rate one; with no usage target that month, all that's left over; EMIs keep their own payments)."),
         "input_schema": {"type": "object", "properties": {
             "targets": {"type": "object", "description": "Month (YYYY-MM) -> target percent",
                         "additionalProperties": {"type": "number"}},

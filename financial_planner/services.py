@@ -332,16 +332,23 @@ def _planned_items(user, year=None, month=None, balances=None):
     # with the next bill's interest included (whichever way the cards are paid).
     from .usage_plan import get_strategy, statement_floor
     double = bool(year and month) and get_strategy(user) == "double"
+    rule_planned = {}                     # double minimums: each card's payment as the usage plan would have it
     for debt in debts:
-        if debt.debt_type != "credit_card" or double:      # double minimums: twice the bank minimum instead (below)
+        if debt.debt_type != "credit_card":
             continue
         # Planning a later month from projected balances: its interest is in them already.
         floor = statement_floor(debt, interest_in_balance=balances is not None)
         row = next((f for _, f in desired
                     if f["category"] == "debt_min" and f.get("linked_debt") is not None and f["linked_debt"].id == debt.id), None)
-        if not floor or row is None:
+        if row is None:
+            continue
+        if not floor:
+            rule_planned[debt.id] = row["amount"]
             continue
         want = min(floor["floor"], debt.current_balance + floor["interest"])
+        rule_planned[debt.id] = max(row["amount"], want)
+        if double:
+            continue                                       # twice the bank minimum instead (below)
         if want > row["amount"]:
             row["amount"] = want
             # A later month: an estimate until that month's statement is uploaded.
@@ -428,9 +435,21 @@ def _planned_items(user, year=None, month=None, balances=None):
             planned = sum((f["amount"] for _, f in desired if f.get("linked_debt") is not None
                            and f["linked_debt"].id == target.id and f["category"] in ("debt_min", "debt_extra")),
                           Decimal("0.00"))
+            # The cards' budget stays what the usage plan asks for this month; they pay double
+            # their minimums and the difference goes to the loan. No usage target that month:
+            # everything left over goes to it.
+            give = surplus
+            extras_by_rule = usage_extras(user, year, month, rule_planned, balances)
+            if extras_by_rule is not None:
+                ids = {d.id for d in debts if d.debt_type == "credit_card"}
+                rule_total = sum(rule_planned.values(), Decimal("0.00")) + sum((e for e, _ in extras_by_rule.values()), Decimal("0.00"))
+                cards_total = sum((f["amount"] for _, f in desired if f.get("linked_debt") is not None
+                                   and f["linked_debt"].id in ids and f["category"] in ("debt_min", "debt_extra")), Decimal("0.00"))
+                give = min(surplus, max(rule_total - cards_total, Decimal("0.00")))
             desired.append((("debt_extra", target.id), dict(
-                label=f"{target.name} — EXTRA payment (left over after double card minimums)",
-                amount=max(min(surplus, target.current_balance - planned), Decimal("0.00")),
+                label=(f"{target.name} — EXTRA payment (card plan budget less double minimums)" if extras_by_rule is not None
+                       else f"{target.name} — EXTRA payment (left over after double card minimums)"),
+                amount=max(min(give, target.current_balance - planned), Decimal("0.00")),
                 due_day=target.due_day, category="debt_extra", is_auto_debit=False, linked_debt=target)))
         return desired, target or top_debt
     extras = None
