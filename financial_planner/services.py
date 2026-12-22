@@ -330,9 +330,10 @@ def _planned_items(user, year=None, month=None, balances=None):
 
     # Every card pays at least enough to end $50 below its last statement,
     # with the next bill's interest included (whichever way the cards are paid).
-    from .usage_plan import statement_floor
+    from .usage_plan import get_strategy, statement_floor
+    double = bool(year and month) and get_strategy(user) == "double"
     for debt in debts:
-        if debt.debt_type != "credit_card":
+        if debt.debt_type != "credit_card" or double:      # double minimums: twice the bank minimum instead (below)
             continue
         # Planning a later month from projected balances: its interest is in them already.
         floor = statement_floor(debt, interest_in_balance=balances is not None)
@@ -367,6 +368,27 @@ def _planned_items(user, year=None, month=None, balances=None):
                 amount=put, due_day=day, category="savings", is_auto_debit=False,
             )))
 
+    # Double minimums: every card pays twice its bank minimum (never more than it owes).
+    if double:
+        for debt in debts:
+            if debt.debt_type != "credit_card":
+                continue
+            want = min(debt.minimum_payment * 2, debt.current_balance)
+            rows = [f for _, f in desired if f.get("linked_debt") is not None and f["linked_debt"].id == debt.id
+                    and f["category"] in ("debt_min", "debt_extra")]
+            have = sum((f["amount"] for f in rows), Decimal("0.00"))
+            row = next((f for f in rows if f["category"] == "debt_min"), None)
+            if want <= have:
+                continue
+            if row is not None:
+                row["amount"] += want - have
+                row["label"] = f"{debt.name} payment (double the minimum)"
+                row["original_amount"], row["original_currency"] = None, ""
+            else:
+                desired.append((("debt_extra", debt.id), dict(
+                    label=f"{debt.name} payment (double the minimum)", amount=want - have, due_day=debt.due_day,
+                    category="debt_extra", is_auto_debit=False, linked_debt=debt)))
+
     # Whatever is left after every planned payment goes to the avalanche target.
     income = sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
     outgoing = sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00"))
@@ -377,7 +399,21 @@ def _planned_items(user, year=None, month=None, balances=None):
     # Paying by the usage targets: each card gets what it needs on top of its
     # planned payment to be under this month's target (no target that month:
     # back to avalanche).
-    from .usage_plan import get_strategy, usage_extras
+    from .usage_plan import usage_extras
+    if double:
+        # What's left over goes to the one debt picked for it (not the cards, not the EMIs).
+        from .usage_plan import leftover_debt
+        picked = leftover_debt(user)
+        target = next((d for d in debts if picked and d.id == picked.id), None)
+        if target:
+            planned = sum((f["amount"] for _, f in desired if f.get("linked_debt") is not None
+                           and f["linked_debt"].id == target.id and f["category"] in ("debt_min", "debt_extra")),
+                          Decimal("0.00"))
+            desired.append((("debt_extra", target.id), dict(
+                label=f"{target.name} — EXTRA payment (left over after double card minimums)",
+                amount=max(min(surplus, target.current_balance - planned), Decimal("0.00")),
+                due_day=target.due_day, category="debt_extra", is_auto_debit=False, linked_debt=target)))
+        return desired, target or top_debt
     extras = None
     if year and month and get_strategy(user) == "usage":
         planned = {}

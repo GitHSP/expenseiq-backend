@@ -885,7 +885,8 @@ class UsagePlanView(APIView):
                     step_down(request.user, steps.get("start"), steps.get("step"), steps.get("months", 6),
                               today=local_now(request.user).date())
                 if strategy is not None:
-                    set_strategy(request.user, strategy, today=local_now(request.user).date())
+                    set_strategy(request.user, strategy, today=local_now(request.user).date(),
+                                 leftover=request.data.get("leftover_debt"))
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         sync_current_month(request.user)

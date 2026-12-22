@@ -209,7 +209,17 @@ def get_financial_summary(user, **kwargs):
         "total_debt_balance": str(total_debt),
         "emergency_fund": fund_data,
         "current_month_checklist": checklist_data,
+        "new_card_statements_vs_planner": _statement_checks(user, today),
     }
+
+
+def _statement_checks(user, today):
+    """Each card's newest statement against the Planner's expected balance."""
+    from financial_planner.extra_paid import recent_checks
+    rows = recent_checks(user, today)
+    return {"cards": rows, "note": ("When a card statement came in lower than the Planner expected, the text says why "
+                                    "(paid over the plan, spending). Mention it warmly when it's relevant: it's money "
+                                    "the user already put to work.")} if rows else None
 
 
 def list_expenses(user, category=None, date_from=None, date_to=None, limit=10, **kwargs):
@@ -951,10 +961,10 @@ def plan_payoff(user, debts=None, by=None, monthly=None, extra=None, **kwargs):
     return out
 
 
-def make_debt_plan(user, first, start=None, extra=None, **kwargs):
+def make_debt_plan(user, first, start=None, extra=None, steps=None, **kwargs):
     """A full debt plan in the user's own order (assistant/debt_plan.py), shown as a card."""
     from . import debt_plan
-    p = debt_plan.build(user, first, start=start, extra=extra)
+    p = debt_plan.build(user, first, start=start, extra=extra, steps=steps if isinstance(steps, list) else None)
     if not p["ok"]:
         return p
     return {**p, "summary": debt_plan.summary(p), "chart": {"kind": "debt_plan_card", "plan": p},
@@ -1645,8 +1655,21 @@ def set_card_usage_plan(user, targets=None, step_down=None, strategy=None, rule=
                 saved.update(make_steps(user, s.get("start"), s.get("step"), s.get("months", 6),
                                         today=local_now(user).date()))
             if strategy:
-                set_strategy(user, strategy)
-                parts.append("cards paid by " + ("the usage targets" if strategy == "usage" else "avalanche (highest rate first)"))
+                pick = None
+                if strategy == "double" and kwargs.get("leftover_debt"):
+                    from assistant.debt_plan import match
+                    from financial_planner.outlook import _debts
+                    hit = match([d for d in _debts(user) if not d["is_card"]], kwargs["leftover_debt"])
+                    if hit is None:
+                        return {"ok": False, "message": f"No single debt (not a card) matches '{kwargs['leftover_debt']}'."}
+                    pick = hit["id"]
+                set_strategy(user, strategy, leftover=pick)
+                if strategy == "double":
+                    from financial_planner.usage_plan import leftover_debt
+                    to = leftover_debt(user)
+                    parts.append("cards paid double their bank minimums, the leftover to " + (to.name if to else "no debt yet"))
+                else:
+                    parts.append("cards paid by " + ("the usage targets" if strategy == "usage" else "avalanche (highest rate first)"))
     except ValueError as e:
         return {"ok": False, "message": str(e)}
     sync_current_month(user)
@@ -2242,7 +2265,9 @@ TOOL_SCHEMAS = [
                         "the plan then works out every month by itself (preferred over step_down; months set with targets "
                         "override it). '5% less every month from 90%' for a fixed few months -> step_down {start: 90, step: 5}. "
                         "strategy: how the Planner pays the cards beyond the minimums: 'avalanche' (all the surplus to the "
-                        "highest-rate card) or 'usage' (enough on each card to be under that month's target)."),
+                        "highest-rate card), 'usage' (enough on each card to be under that month's target) or "
+                        "'double' (every card pays twice its bank minimum; what's left over goes to one debt that "
+                        "isn't a card, leftover_debt, default the highest-rate one; EMIs keep their own payments)."),
         "input_schema": {"type": "object", "properties": {
             "targets": {"type": "object", "description": "Month (YYYY-MM) -> target percent",
                         "additionalProperties": {"type": "number"}},
@@ -2254,7 +2279,8 @@ TOOL_SCHEMAS = [
                 "start": {"type": "number", "description": "This month's target %"},
                 "step": {"type": "number", "description": "How much lower each month, in %"},
                 "floor": {"type": "number", "description": "Where it stops, in % (0 = until paid off; default 30)"}}},
-            "strategy": {"type": "string", "enum": ["avalanche", "usage"]}}},
+            "strategy": {"type": "string", "enum": ["avalanche", "usage", "double"]},
+            "leftover_debt": {"type": "string", "description": "With strategy 'double': the debt that gets the leftover, by name"}}},
     },
     {
         "name": "get_bank_balance",
@@ -2374,8 +2400,19 @@ TOOL_SCHEMAS = [
             "first": {"type": "array", "items": {"type": "string"},
                       "description": "The debt(s) that get the extra first, in order, e.g. ['Education Loan']."},
             "start": {"type": "string", "description": "YYYY-MM the plan starts (default this month)."},
-            "extra": {"type": "number", "description": "Extra a month on top of all minimums. Leave out to use the "
-                                                       "spare money the app calculates (none if they're short)."}},
+            "extra": {"type": "number", "description": "Extra a month on top of all minimums, from `start`. Leave out "
+                                                       "to use the spare money the app calculates (none if they're short). "
+                                                       "Never add the payments of debts that finish (an EMI, a loan): "
+                                                       "the plan rolls those in by itself in the month they end."},
+            "steps": {"type": "array", "description": (
+                "When the extra changes later because money that ISN'T a debt payment frees up (an RD or chit "
+                "that matures, a savings payment that ends, a raise): each step is the new extra a month from "
+                "that month, e.g. [{'from': '2027-03', 'extra': 237.74}]. Freed-up debt payments still roll in "
+                "on their own: don't count them here either."),
+                "items": {"type": "object", "properties": {
+                    "from": {"type": "string", "description": "YYYY-MM"},
+                    "extra": {"type": "number", "description": "The extra a month from then on"}},
+                    "required": ["from", "extra"]}}},
             "required": ["first"]},
     },
     {

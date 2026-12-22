@@ -69,7 +69,7 @@ class Memory(models.Model):
     KINDS = [("fact", "Fact"), ("goal", "Goal"), ("matters", "What matters to them"), ("worry", "Worry"),
              ("decision", "Decision"), ("preference", "Preference")]
     user       = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="assistant_memories")
-    text       = models.CharField(max_length=300)
+    text       = models.CharField(max_length=600)
     kind       = models.CharField(max_length=10, choices=KINDS, default="fact")
     created_at = models.DateTimeField(auto_now_add=True)
 

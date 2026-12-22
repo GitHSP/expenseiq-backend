@@ -25,9 +25,13 @@ class CardStrategy(models.Model):
     """How the Planner pays the cards beyond their minimums: avalanche (all
     the surplus to the highest-rate card) or the usage targets (enough on
     each card to get under this month's target)."""
-    MODES = [("avalanche", "Avalanche"), ("usage", "Usage target")]
+    MODES = [("avalanche", "Avalanche"), ("usage", "Usage target"), ("double", "Double minimums")]
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="card_strategy")
     mode = models.CharField(max_length=10, choices=MODES, default="avalanche")
+    # Double minimums: every card pays twice its bank minimum, and what's left over goes
+    # to this one debt (e.g. the education loan). Other debts keep their own payments.
+    leftover_debt = models.ForeignKey("financial_planner.Debt", null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name="+")
     # The usage plan as a rule: start% in rule_from's month, step% lower each month after,
     # never below floor% (0: until the cards are paid off). Every month works itself out;
     # a month saved by hand (UsageTarget) overrides it.
@@ -107,17 +111,42 @@ def get_strategy(user):
     return CardStrategy.objects.filter(user=user).values_list("mode", flat=True).first() or "avalanche"
 
 
+def leftover_choices(user):
+    """The debts that can take the leftover on double minimums: every active debt
+    that isn't a card, highest rate first."""
+    from .models import Debt
+    return list(Debt.objects.filter(user=user, is_active=True, current_balance__gt=0)
+                .exclude(debt_type="credit_card").order_by("-annual_interest_rate", "avalanche_order", "id"))
+
+
+def leftover_debt(user):
+    """Where the leftover goes on double minimums: the debt the user picked, else the
+    highest-rate debt that isn't a card (with interest). None if there's none."""
+    cs = CardStrategy.objects.filter(user=user).select_related("leftover_debt").first()
+    picked = cs.leftover_debt if cs else None
+    if picked and picked.is_active and picked.current_balance > 0:
+        return picked
+    return next((d for d in leftover_choices(user) if d.annual_interest_rate > 0), None)
+
+
 DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS = 90, 5, 12
 
 
-def set_strategy(user, mode, today=None):
+def set_strategy(user, mode, today=None, leftover=None):
     """Picking the usage plan with no targets from this month on fills them in:
     90% this month, 5% lower each month until the cards are paid off, so the
     Planner always has a target to follow. Returns the targets filled in, or None."""
     from django.utils import timezone
     if mode not in dict(CardStrategy.MODES):
-        raise ValueError("Pay cards by 'avalanche' or 'usage'.")
-    CardStrategy.objects.update_or_create(user=user, defaults={"mode": mode})
+        raise ValueError("Pay cards by 'avalanche', 'usage' or 'double'.")
+    defaults = {"mode": mode}
+    if leftover is not None:
+        from .models import Debt
+        debt = Debt.objects.filter(user=user, pk=leftover, is_active=True).exclude(debt_type="credit_card").first()
+        if debt is None:
+            raise ValueError("The leftover goes to one of your debts that isn't a card.")
+        defaults["leftover_debt"] = debt
+    CardStrategy.objects.update_or_create(user=user, defaults=defaults)
     first = month_start(today or timezone.localdate())
     if mode == "usage" and not get_rule(user) and not UsageTarget.objects.filter(user=user, month__gte=first).exists():
         filled = step_down(user, DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS, today)
@@ -247,7 +276,9 @@ def card_status(user, today):
            "rule": {"start": rule.rule_start, "step": rule.rule_step, "floor": rule.rule_floor,
                     "from": rule.rule_from.strftime("%Y-%m")} if rule else None,
            "this_month_target": current.target if current else None,
-           "strategy": get_strategy(user)}
+           "strategy": get_strategy(user),
+           "leftover_debt": _brief(leftover_debt(user)),
+           "leftover_choices": [_brief(d) for d in leftover_choices(user)]}
     if current and limit:
         allowed = (limit * current.target / 100).quantize(Decimal("0.01"))
         need = max(balance - allowed, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP)
@@ -498,3 +529,7 @@ def split_payments(cards, need, today=None, interest_in_balance=False):
              "below_statement": {"statement_balance": str(floors[c.id]["statement_balance"]), "aim": str(floors[c.id]["aim"]),
                                  "at_least": str(floors[c.id]["floor"])} if floors[c.id] else None}
             for c in cards if pay[c.id] > 0]
+
+
+def _brief(d):
+    return {"id": d.id, "name": d.name, "rate": str(d.annual_interest_rate)} if d else None

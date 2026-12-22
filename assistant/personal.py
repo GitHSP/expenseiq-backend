@@ -115,7 +115,7 @@ KIND_LABEL = {"goal": "Goal", "matters": "What matters to them", "worry": "Worry
 
 
 def remember(user, fact, kind="fact", **kwargs):
-    fact = " ".join(str(fact or "").split())[:300]
+    fact = " ".join(str(fact or "").split())[:600]
     kind = kind if kind in dict(Memory.KINDS) else "fact"
     if len(fact) < 3:
         return {"ok": False, "message": "Nothing to remember."}

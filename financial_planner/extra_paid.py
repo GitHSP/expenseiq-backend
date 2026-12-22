@@ -28,6 +28,27 @@ class ExtraPayment(models.Model):
         ordering = ["-paid_on", "-id"]
 
 
+class StatementCheck(models.Model):
+    """A new card statement against what the Planner expected the balance to be:
+    the difference, and why (payments over the plan, spending and interest)."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="statement_checks")
+    debt = models.ForeignKey("financial_planner.Debt", on_delete=models.CASCADE, related_name="statement_checks")
+    card = models.CharField(max_length=120)
+    period_start = models.DateField()
+    period_end = models.DateField()
+    expected = models.DecimalField(max_digits=12, decimal_places=2)       # the Planner's balance before the statement
+    actual = models.DecimalField(max_digits=12, decimal_places=2)         # the balance the statement gives
+    paid = models.DecimalField(max_digits=12, decimal_places=2)           # payments and credits on the statement
+    planned = models.DecimalField(max_digits=12, decimal_places=2)        # the Planner's payments due in the period
+    recorded_extra = models.DecimalField(max_digits=12, decimal_places=2, default=0)   # extras already noted
+    spent = models.DecimalField(max_digits=12, decimal_places=2)          # purchases, fees and interest on it
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-period_end", "-id"]
+        unique_together = [("debt", "period_end")]
+
+
 def _money(v):
     return str(Decimal(v).quantize(Decimal("0.01")))
 
@@ -95,6 +116,84 @@ def _month_rows(user, year, month):
     return rows
 
 
+def _planned_between(user, debt, start, end):
+    """The Planner's payments to this debt due from start to end (both included),
+    and the extra already noted for them (paid over the plan when ticking, extras)."""
+    from .models import ChecklistItem
+    planned = noted = D0
+    items = ChecklistItem.objects.filter(monthly_plan__user=user, linked_debt=debt, category__in=CARD_CATEGORIES,
+                                         monthly_plan__year__gte=start.year, monthly_plan__year__lte=end.year)
+    for item in items.select_related("monthly_plan"):
+        y, m = item.monthly_plan.year, item.monthly_plan.month
+        last = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)).day
+        due = date(y, m, min(item.due_day or last, last))
+        if start <= due <= end:
+            planned += item.amount or D0
+            if item.is_completed and item.paid_amount is not None and item.paid_amount > (item.amount or D0):
+                noted += item.paid_amount - (item.amount or D0)
+    for x in ExtraPayment.objects.filter(user=user, debt=debt, paid_on__gte=start, paid_on__lte=end):
+        noted += x.amount
+    return planned, noted
+
+
+def check_statement(account, debt, statement, expected, actual):
+    """Keep how a new statement compares with the Planner's balance. Returns the
+    check as a dict (see check_brief), or None when they agree (within $1)."""
+    expected, actual = Decimal(expected), Decimal(actual)
+    if abs(expected - actual) < 1:
+        return None
+    paid = spent = D0
+    for tx in statement.transactions.all():
+        if tx.amount > 0:
+            paid += tx.amount
+        else:
+            spent -= tx.amount
+    planned, noted = _planned_between(account.user, debt, statement.period_start, statement.period_end)
+    row, _ = StatementCheck.objects.update_or_create(
+        debt=debt, period_end=statement.period_end,
+        defaults={"user": account.user, "card": account.name[:120], "period_start": statement.period_start,
+                  "expected": expected, "actual": actual, "paid": paid, "planned": planned,
+                  "recorded_extra": noted, "spent": spent})
+    return check_brief(row)
+
+
+def check_brief(c):
+    """The check in plain words. extra_paid: paid over the Planner's payments;
+    new_extra: the part of it not noted before (ticked over the plan, or extras)."""
+    diff = c.expected - c.actual                          # > 0: lower than the Planner expected
+    extra = max(c.paid - c.planned, D0)
+    new_extra = max(extra - c.recorded_extra, D0)
+    name = c.debt.name if c.debt_id else c.card
+    if diff > 0:
+        head = f"{name} came down ${diff:,.2f} more than the Planner expected."
+    else:
+        head = f"{name} is ${-diff:,.2f} higher than the Planner expected."
+    why = []
+    if extra >= 1:
+        why.append(f"you paid ${c.paid:,.2f} on this statement, ${extra:,.2f} more than the Planner's ${c.planned:,.2f}")
+    elif c.planned - c.paid >= 1:
+        why.append(f"you paid ${c.paid:,.2f} on this statement, ${c.planned - c.paid:,.2f} less than the Planner's ${c.planned:,.2f}")
+    if c.spent >= 1:
+        why.append(f"${c.spent:,.2f} of spending, fees and interest went on it")
+    why = "; ".join(why)
+    text = head + (f" {why[:1].upper()}{why[1:]}." if why else "")
+    return {"id": c.id, "debt_id": c.debt_id, "name": name, "card": c.card,
+            "period_start": c.period_start.isoformat(), "period_end": c.period_end.isoformat(),
+            "expected": _money(c.expected), "actual": _money(c.actual), "difference": _money(diff),
+            "lower": diff > 0, "paid": _money(c.paid), "planned": _money(c.planned), "spent": _money(c.spent),
+            "extra_paid": _money(extra), "new_extra": _money(new_extra), "text": text}
+
+
+def recent_checks(user, today, days=62):
+    """Each card's newest statement check from the last couple of months."""
+    seen, out = set(), []
+    for c in StatementCheck.objects.filter(user=user, period_end__gte=today - timedelta(days=days)).select_related("debt"):
+        if c.debt_id not in seen:
+            seen.add(c.debt_id)
+            out.append(check_brief(c))
+    return out
+
+
 def _on_statements(user, debt, first, last):
     """Payments to this card from the bank statements uploaded, dated this month,
     and how far those statements go. (total or None, covered_to or None)"""
@@ -140,13 +239,19 @@ def extra_summary(user, today):
                     "on_statements": _money(found) if found is not None else None,
                     "statements_to": covered.isoformat() if covered else None, "check": check})
     out.sort(key=lambda r: (not r["is_card"], r["name"]))
+    found = {}
+    for c in StatementCheck.objects.filter(user=user, period_end__year=today.year):
+        b = check_brief(c)
+        found[c.period_end.month] = found.get(c.period_end.month, D0) + Decimal(b["new_extra"])
     year = []
     for m in range(1, today.month + 1):
-        extra = sum((r["extra"] for r in _month_rows(user, today.year, m).values()), D0)
-        year.append({"month": f"{today.year}-{m:02d}", "extra": _money(extra)})
+        extra = sum((r["extra"] for r in _month_rows(user, today.year, m).values()), D0) + found.get(m, D0)
+        year.append({"month": f"{today.year}-{m:02d}", "extra": _money(extra),
+                     "from_statements": _money(found.get(m, D0))})
     return {"month": f"{today.year}-{today.month:02d}", "debts": out,
             "planned": _money(sum((Decimal(r["planned"]) for r in out), D0)),
             "paid": _money(sum((Decimal(r["paid"]) for r in out), D0)),
             "extra": _money(sum((Decimal(r["extra"]) for r in out), D0)),
             "still_to_pay": _money(sum((Decimal(r["still_to_pay"]) for r in out), D0)),
+            "statements": recent_checks(user, today),
             "this_year": {"extra": _money(sum((Decimal(y["extra"]) for y in year), D0)), "by_month": year}}

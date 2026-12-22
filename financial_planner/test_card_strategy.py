@@ -342,3 +342,55 @@ class UsageRuleTests(TestCase):
     def test_bad_rule(self):
         res = self.api.put("/api/fp/usage-plan/", {"rule": {"start": 90, "step": 0}}, format="json")
         self.assertEqual(res.status_code, 400)
+
+
+class DoubleMinimumsTests(TestCase):
+    """Double minimums: every card pays twice its bank minimum, the leftover goes to the
+    one debt picked for it, and other debts (an EMI) keep their own payments."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(username="dm@example.com", email="dm@example.com", password="pw-12345678")
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        Debt.objects.create(user=self.user, name="Store Card", debt_type="credit_card", current_balance=900,
+                            credit_limit=1000, annual_interest_rate="29.99", minimum_payment=25, due_day=10)
+        Debt.objects.create(user=self.user, name="Tiny Card", debt_type="credit_card", current_balance=30,
+                            credit_limit=1000, annual_interest_rate="19.99", minimum_payment=20, due_day=20)
+        self.loan = Debt.objects.create(user=self.user, name="Study Loan", debt_type="loan", current_balance=9000,
+                                        annual_interest_rate="9", minimum_payment=150, due_day=5)
+        Debt.objects.create(user=self.user, name="Phone EMI", debt_type="loan", current_balance=400,
+                            annual_interest_rate="0", minimum_payment=50, due_day=8)
+        Debt.objects.create(user=self.user, name="Car Loan", debt_type="loan", current_balance=5000,
+                            annual_interest_rate="6", minimum_payment=200, due_day=9)
+        RecurringItem.objects.create(user=self.user, label="Pay", amount=1000, category="income", due_day=15)
+
+    def items(self):
+        plan, _ = get_or_create_current_plan(self.user)
+        out = {}
+        for i in plan.checklist_items.filter(linked_debt__isnull=False):
+            out[i.linked_debt.name] = out.get(i.linked_debt.name, Decimal("0")) + i.amount
+        return out
+
+    def test_double_minimums_and_the_leftover_to_the_loan(self):
+        r = self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["strategy"], "double")
+        self.assertEqual(r.data["leftover_debt"]["name"], "Study Loan")           # highest rate that isn't a card
+        items = self.items()
+        self.assertEqual(items["Store Card"], Decimal("50.00"))                    # 2 x 25
+        self.assertEqual(items["Tiny Card"], Decimal("30.00"))                     # 2 x 20, but it owes 30
+        self.assertEqual(items["Phone EMI"], Decimal("50.00"))                     # its own payment
+        self.assertEqual(items["Car Loan"], Decimal("200.00"))
+        # 1000 - 50 - 30 - 150 - 50 - 200 = 520 left over, all to the loan on top of its 150.
+        self.assertEqual(items["Study Loan"], Decimal("670.00"))
+
+    def test_pick_another_debt_for_the_leftover(self):
+        car = Debt.objects.get(name="Car Loan")
+        r = self.client.put("/api/fp/usage-plan/", {"strategy": "double", "leftover_debt": car.id}, format="json")
+        self.assertEqual(r.data["leftover_debt"]["name"], "Car Loan")
+        items = self.items()
+        self.assertEqual(items["Car Loan"], Decimal("720.00"))
+        self.assertEqual(items["Study Loan"], Decimal("150.00"))
+        card = Debt.objects.get(name="Store Card")
+        bad = self.client.put("/api/fp/usage-plan/", {"strategy": "double", "leftover_debt": card.id}, format="json")
+        self.assertEqual(bad.status_code, 400)

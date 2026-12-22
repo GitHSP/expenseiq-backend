@@ -68,6 +68,9 @@ class AccountListView(APIView):
             })
         cov = coverage(accounts, statements)
         since = _balances_for(request.user)
+        from django.utils import timezone
+        from financial_planner.extra_paid import recent_checks
+        checks = {c["debt_id"]: c for c in recent_checks(request.user, timezone.localdate())}
         return Response({
             "accounts": [{
                 "id": a.id, "name": a.name, "kind": a.kind, "institution": a.institution, "last4": a.last4,
@@ -80,6 +83,7 @@ class AccountListView(APIView):
                     (s.period_start, s.period_end) for s in statements if s.account_id == a.id)],
                 "debt": {"id": a.debt.id, "name": a.debt.name, "current_balance": _money(a.debt.current_balance)} if a.debt else None,
                 "card": _card(a) if a.kind == "credit_card" else None,
+                "statement_check": checks.get(a.debt_id) if a.debt_id else None,
                 "coverage": cov["accounts"].get(a.id, {}),
             } for a in accounts],
             "months": cov["months"],

@@ -56,6 +56,7 @@ def sync_debt(account, force=False):
     if latest.payment_due is not None:
         changes["due_day"] = latest.payment_due.day
     changed = {f: v for f, v in changes.items() if getattr(debt, f) != v}
+    expected = debt.current_balance
     if changed:
         reason = f"From the {account.name} statement ending {latest.period_end:%b} {latest.period_end.day}, {latest.period_end.year}"
         with activity_context(source="import", reason=reason):
@@ -65,8 +66,19 @@ def sync_debt(account, force=False):
     if account.debt_synced_through != latest.period_end:
         account.debt_synced_through = latest.period_end
         account.save(update_fields=["debt_synced_through"])
+    if not changed:
+        return None
+    check = None
+    if "current_balance" in changed and not force:      # a relink isn't news: the Planner just follows the card again
+        from financial_planner.extra_paid import check_statement
+        from django.db import transaction
+        try:
+            with transaction.atomic():
+                check = check_statement(account, debt, latest, expected, debt.current_balance)
+        except Exception:                                # never let the comparison stop an import
+            check = None
     return {"account": account.name, "debt": debt.name, "balance": str(debt.current_balance),
-            "statement_balance": str(max(latest.new_balance, Decimal("0.00")))} if changed else None
+            "statement_balance": str(max(latest.new_balance, Decimal("0.00"))), "check": check}
 
 
 def balance_from_statement(account, debt, statement):
