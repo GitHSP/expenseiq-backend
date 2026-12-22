@@ -374,7 +374,7 @@ class ChartTests(TestCase):
         from .charts import KINDS, build_chart
         for kind in KINDS:
             c = build_chart(self.user, kind, today=self.today)
-            if kind in ("net_worth", "category_by_month", "matching_by_month"):
+            if kind in ("net_worth", "category_by_month", "matching_by_month", "debt_plan"):
                 continue                                  # needs months of history / a category or name
             self.assertIsNotNone(c, kind)
             self.assertTrue(c["data"], kind)
@@ -403,6 +403,20 @@ class ChartTests(TestCase):
         m = build_chart(self.user, "matching_by_month", today=self.today, text="sendmoney")
         self.assertEqual([(r["label"], r["spent"]) for r in m["data"]], [("Jan 26", 200.0), ("Feb 26", 0.0), ("Mar 26", 150.0)])
         self.assertIsNone(build_chart(self.user, "matching_by_month", today=self.today, text="zz"))
+
+    def test_debt_plan_minimum_vs_extra_from_a_month(self):
+        from .charts import build_chart
+        c = build_chart(self.user, "debt_plan", today=self.today, debt="loan", start="2026-05", extra=100)
+        self.assertEqual(c["plan"]["debt"], "Loan")
+        self.assertEqual(c["plan"]["extra_from"], "May 2026")
+        rows = {r["label"]: r for r in c["data"]}
+        self.assertEqual(rows["Apr 26"]["minimum"], rows["Apr 26"]["with_extra"])      # extra not started yet
+        self.assertLess(rows["May 26"]["with_extra"], rows["May 26"]["minimum"])
+        self.assertEqual(c["plan"]["paid_off_with_extra"], "Jul 2026")
+        self.assertEqual(c["plan"]["paid_off_minimum_only"], "Jan 2027")
+        self.assertGreater(c["plan"]["interest_saved"], 0)
+        self.assertEqual(c["headline"]["text"], "Jul 2026")
+        self.assertIsNone(build_chart(self.user, "debt_plan", today=self.today, debt="nothing"))
 
     def test_cards_under_90_next_month(self):
         from unittest import mock

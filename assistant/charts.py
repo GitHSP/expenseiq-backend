@@ -24,6 +24,7 @@ KINDS = {
     "category_by_month": "One category's spending month by month, bank and cards (from statements)",
     "matching_by_month": "Money out to anything whose name matches some text, month by month (from statements)",
     "cards_under_90": "Each card's usage next month after the Planner's payment, and with the extra that gets it under 90%",
+    "debt_plan": "One debt's balance month by month: its minimum only vs with an extra amount from a chosen month",
 }
 MAX_POINTS = 120
 
@@ -307,11 +308,83 @@ def net_worth(user, today, **_):
             "note": "Investments in CAD at today's rates; some months are estimates."}
 
 
+def _match_debt(debts, name):
+    import re
+
+    def tokens(text):
+        return re.findall(r"[a-z]+|\d+[a-z]*", str(text).lower())
+    words = [w for w in tokens(name) if w not in ("card", "the", "my", "and", "loan") or len(tokens(name)) == 1]
+    hits = [d for d in debts if words and all(any(t.startswith(w) for t in tokens(d["name"])) for w in words)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _run_down(balance, rate, pays, extra, start_at, months_cap=360):
+    """Month by month: interest, then the minimum (plus the extra from start_at on).
+    Returns (balances after each month, payoff month index or None, interest paid)."""
+    out, interest = [], 0.0
+    for i in range(months_cap):
+        if balance <= 0.005:
+            return out, i - 1 if i else 0, round(interest, 2)
+        charge = balance * rate / 12
+        interest += charge
+        balance = max(balance + charge - (pays + (extra if i >= start_at else 0)), 0.0)
+        out.append(balance)
+    return out, (len(out) - 1 if balance <= 0.005 else None), round(interest, 2)
+
+
+def debt_plan(user, today, debt=None, start=None, extra=None, **_):
+    """A plan for one debt: its balance with the minimum only, and with `extra` a month
+    on top from `start` (YYYY-MM). From the Planner's balance, rate and payment."""
+    from financial_planner.outlook import _debts
+    if not debt:
+        return None
+    d = _match_debt(_debts(user), debt)
+    if d is None:
+        return None
+    try:
+        extra = float(extra) if extra not in (None, "") else 100.0
+        y, m = (int(x) for x in str(start)[:7].split("-")) if start else (today.year, today.month)
+        start_at = max((y - today.year) * 12 + m - today.month, 0)
+    except (TypeError, ValueError):
+        return None
+    if extra <= 0 or d["pays"] <= 0:
+        return None
+    base, base_end, base_int = _run_down(d["balance"], d["rate"], d["pays"], 0, start_at)
+    plan, plan_end, plan_int = _run_down(d["balance"], d["rate"], d["pays"], extra, start_at)
+    n = max(len(base), len(plan))
+    step = max(1, -(-n // MAX_POINTS))
+
+    def when(i):
+        yy, mm = divmod(today.month - 1 + i, 12)
+        return date(today.year + yy, mm + 1, 1)
+    rows = []
+    for i in list(range(0, n, step)) + ([n - 1] if (n - 1) % step else []):
+        rows.append({"label": when(i).strftime("%b %y"),
+                     "minimum": _f(base[i] if i < len(base) else 0),
+                     "with_extra": _f(plan[i] if i < len(plan) else 0)})
+    start_label = when(start_at).strftime("%b %Y")
+    done = when(plan_end).strftime("%b %Y") if plan_end is not None else None
+    base_done = when(base_end).strftime("%b %Y") if base_end is not None else "not within 30 years"
+    saved = round(base_int - plan_int, 2) if base_end is not None and plan_end is not None else None
+    return {"type": "line", "title": f"{d['name']}: minimum vs {money_text(extra)} extra a month", "x": "label",
+            "series": [{"key": "minimum", "name": f"Minimum only ({money_text(d['pays'])})"},
+                       {"key": "with_extra", "name": f"+{money_text(extra)} from {start_label}"}],
+            "data": rows, "unit": "$",
+            "headline": ({"label": "Paid off around", "text": done,
+                          "sub": f"Minimum only: {base_done}" + (f" · saves {money_text(saved)} interest" if saved else "")}
+                         if done else {"label": f"Owed now", "value": _f(d["balance"])}),
+            "plan": {"debt": d["name"], "balance": _f(d["balance"]), "rate_pct": round(d["rate"] * 100, 2),
+                     "minimum": _f(d["pays"]), "extra": _f(extra), "extra_from": start_label,
+                     "paid_off_with_extra": done, "paid_off_minimum_only": base_done,
+                     "interest_with_extra": plan_int, "interest_minimum_only": base_int, "interest_saved": saved},
+            "note": "From the Planner's balance, rate and payment, with interest. New charges aren't counted."}
+
+
 BUILDERS = {"spending_by_month": spending_by_month, "spending_by_category": spending_by_category,
             "debts": debts, "debt_payoff": debt_payoff, "card_usage": card_usage, "cash_flow": cash_flow,
             "emergency_fund": emergency_fund, "net_worth": net_worth,
             "category_by_month": category_by_month, "matching_by_month": matching_by_month,
-            "cards_under_90": cards_under_90}
+            "cards_under_90": cards_under_90, "debt_plan": debt_plan}
 
 
 def build_chart(user, kind, today=None, **params):

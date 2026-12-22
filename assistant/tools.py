@@ -1015,14 +1015,16 @@ def plan_vacation(user, destination, start, end, travellers=1, ticket_per_person
                        "under your reply. Reply with the summary only; don't repeat the card's details."}
 
 
-def show_chart(user, kind, month=None, months=None, days=None, category=None, text=None, **kwargs):
+def show_chart(user, kind, month=None, months=None, days=None, category=None, text=None,
+               debt=None, start=None, extra=None, **kwargs):
     """Draw one of the app's charts under the reply (assistant/charts.py builds it from
     the app's own figures). The data comes back too, so the reply can describe it."""
     from .charts import KINDS, build_chart
     if kind not in KINDS:
         return {"ok": False, "message": f"Unknown chart '{kind}'. Charts: {', '.join(KINDS)}."}
     params = {k: v for k, v in (("month", month), ("months", months), ("days", days),
-                                ("category", category), ("text", text)) if v}
+                                ("category", category), ("text", text), ("debt", debt),
+                                ("start", start), ("extra", extra)) if v}
     chart = build_chart(user, kind, **params)
     if chart is None:
         return {"ok": False, "message": "There isn't enough data for that chart yet."}
@@ -2346,12 +2348,18 @@ TOOL_SCHEMAS = [
                         "bank and cards, `months` back, default 12), matching_by_month (money out to anything whose "
                         "statement name contains `text`, e.g. 'remitly' or 'wise' for money sent abroad, whatever it was "
                         "saved as; `months` back, default 12), cards_under_90 (each card's usage next month after the "
-                        "Planner's payment and with the extra that gets it under 90%, with the 90% line). "
-                        "At most 2 charts per reply."),
+                        "Planner's payment and with the extra that gets it under 90%, with the 90% line), "
+                        "debt_plan (one `debt`'s balance month by month: its minimum only vs `extra` a month on top "
+                        "from `start` YYYY-MM; its payoff dates and interest saved come back in chart.plan). "
+                        "At most 3 charts per reply."),
         "input_schema": {"type": "object", "properties": {
             "kind": {"type": "string", "enum": ["spending_by_month", "spending_by_category", "debts", "debt_payoff",
                                                 "card_usage", "cash_flow", "emergency_fund", "net_worth",
-                                                "category_by_month", "matching_by_month", "cards_under_90"]},
+                                                "category_by_month", "matching_by_month", "cards_under_90",
+                                                "debt_plan"]},
+            "debt": {"type": "string", "description": "debt_plan: the debt's name, e.g. 'Education Loan'."},
+            "start": {"type": "string", "description": "debt_plan: YYYY-MM the extra starts (default this month)."},
+            "extra": {"type": "number", "description": "debt_plan: extra a month on top of the minimum (default 100)."},
             "category": {"type": "string", "description": "category_by_month: the category's name, e.g. 'Food & Dining'."},
             "text": {"type": "string", "description": "matching_by_month: part of the statement name, e.g. 'remitly'."},
             "month": {"type": "string", "description": "spending_by_category: YYYY-MM, or 'last' for last month."},
