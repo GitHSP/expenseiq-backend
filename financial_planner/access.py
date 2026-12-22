@@ -9,8 +9,16 @@ from django.conf import settings
 from django.db import models
 
 PAGES = ["day", "upcoming", "dashboard","expenses", "analytics", "payments", "accounts", "investments", "forecast", "activity", "citizen", "aurora",
-         "wellness"]          # wellness: the private 8-week plan card in My day
+         "aurora_pro", "wellness"]   # aurora_pro: Aurora Pro (a stronger model, costs more); wellness: the 8-week plan card
 DEFAULT_PAGES = ["dashboard", "expenses", "payments", "analytics"]     # Aurora is off until the admin allows it
+# For now only the admin uses Aurora and Aurora Pro (they spend the AI credits),
+# whatever a user's page list says. AURORA_ADMIN_ONLY = False in settings lets the
+# Users page decide again (the tests do that).
+ADMIN_ONLY = {"aurora", "aurora_pro"}
+
+
+def _admin_only():
+    return ADMIN_ONLY if getattr(settings, "AURORA_ADMIN_ONLY", True) else set()
 
 
 class PageAccess(models.Model):
@@ -68,8 +76,13 @@ def allowed_pages(user):
         return None
     row = PageAccess.objects.filter(user=user).first()
     if row is None:
-        return [p for p in PAGES if p in DEFAULT_PAGES]
-    return None if row.pages is None else [p for p in PAGES if p in row.pages]
+        pages = [p for p in PAGES if p in DEFAULT_PAGES]
+    else:
+        pages = list(PAGES) if row.pages is None else [p for p in PAGES if p in row.pages]
+    locked = _admin_only()
+    if row is not None and row.pages is None and not locked:
+        return None
+    return [p for p in pages if p not in locked]
 
 
 def can_use(user, page):

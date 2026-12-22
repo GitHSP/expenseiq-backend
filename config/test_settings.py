@@ -12,3 +12,7 @@ os.environ.setdefault("SECRET_KEY", "tests-only-not-a-real-secret")
 from .settings import *  # noqa: E402,F401,F403
 
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+# Aurora is admin-only on the live site for now (financial_planner/access.py);
+# the tests use ordinary users with Aurora switched on, so the lock is off here.
+AURORA_ADMIN_ONLY = False

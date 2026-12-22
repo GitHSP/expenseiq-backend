@@ -151,6 +151,20 @@ CLAIMS_CHANGE = re.compile(
 )
 
 
+PRO_MODEL = "claude-sonnet-5-5"          # Aurora Pro: the user picks it per message
+
+
+def pro_model():
+    """The model for Aurora Pro: ANTHROPIC_PRO_MODEL on the server, else Sonnet 5.5."""
+    import os
+    return getattr(settings, "ANTHROPIC_PRO_MODEL", None) or os.environ.get("ANTHROPIC_PRO_MODEL") or PRO_MODEL
+
+
+def pro_allowed(user):
+    from financial_planner.access import can_use
+    return can_use(user, "aurora") and can_use(user, "aurora_pro")
+
+
 OFFLINE_NOTE = ("I can't reach my AI right now, so I can't answer that one. "
                 "Common questions still work, any time and for free. ")
 
@@ -200,8 +214,11 @@ class ChatView(APIView):
         if not can_use(request.user, "aurora"):
             return Response({"error": "Aurora isn't turned on for your account."}, status=status.HTTP_403_FORBIDDEN)
         raw_messages = request.data.get("messages")
+        pro = request.data.get("pro") is True
+        if pro and not pro_allowed(request.user):
+            return Response({"error": "Aurora Pro isn't turned on for your account."}, status=status.HTTP_403_FORBIDDEN)
         # Common questions are answered from the user's figures, with no AI call.
-        force_ai = request.data.get("force_ai") is True          # "ask Aurora properly": skip quick answers
+        force_ai = request.data.get("force_ai") is True or pro   # "ask Aurora properly" / Pro: skip quick answers
         if not force_ai and isinstance(raw_messages, list) and raw_messages and isinstance(raw_messages[-1], dict)                 and raw_messages[-1].get("role") == "user" and isinstance(raw_messages[-1].get("content"), str):
             question = raw_messages[-1]["content"]
             quick = answer(request.user, question, history=raw_messages[:-1])
@@ -273,8 +290,8 @@ class ChatView(APIView):
                 if stopped():
                     return Response(_stopped_reply(actions))
                 response = client.messages.create(
-                    model=settings.ANTHROPIC_MODEL,
-                    max_tokens=8000,            # room for thinking (on by default on newer models) plus the reply
+                    model=pro_model() if pro else settings.ANTHROPIC_MODEL,
+                    max_tokens=16000 if pro else 8000,     # room for thinking (on by default on newer models) plus the reply
                     # Cached with the tools: the same for every step of this reply.
                     system=[{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
                     tools=CACHED_TOOLS,
@@ -315,7 +332,7 @@ class ChatView(APIView):
                             if failures else
                             "Nothing was changed — I didn't complete that action. Please try again or use the app directly."
                         )
-                    return Response({"reply": reply_text, "actions": actions, "charts": charts})
+                    return Response({"reply": reply_text, "actions": actions, "charts": charts, **({"pro": True} if pro else {})})
 
                 tool_results = []
                 for block in response.content:
@@ -453,7 +470,8 @@ class QuickQuestionsView(APIView):
 
     def get(self, request):
         from .quick import SUGGESTIONS
-        return Response({"yours": learned.yours(request.user), "common": SUGGESTIONS})
+        return Response({"yours": learned.yours(request.user), "common": SUGGESTIONS,
+                         "pro_allowed": pro_allowed(request.user)})
 
     def delete(self, request):
         text = request.data.get("text") if isinstance(request.data, dict) else None
