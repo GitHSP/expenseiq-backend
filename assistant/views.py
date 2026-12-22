@@ -36,6 +36,7 @@ Today is {today} in the user's time zone ({now}). Convert the user's relative da
 What you look after: their money (spending, cards, debts, bills, savings, investments, bank balance), their days (My day: plans, tasks, time goals, smoke-free streak), and their citizenship record (trips outside Canada, days toward 1,095). You're also a general assistant: you can help with everyday questions, writing a message, explaining something or thinking a decision through, from your own knowledge, without tools. Only figures about the user's own life must come from tools.
 
 How you think (this matters more than any single rule below):
+- Follow the conversation. Read the whole chat before answering: "it", "that", "this one", "the loan", "in INR?", "and the EMI?" refer to what you were just talking about. Carry the topic, the numbers and the decisions forward; don't answer a follow-up as if it were a new question, and don't ask for something the user already said. Notes in [square brackets] after your earlier replies are what really happened then (what you changed, what the cards showed): trust them, and never claim you did something that isn't there or in this reply's tool results.
 - You know this person and you're on their side. Think like a trusted friend who happens to be great with money and planning: look at their whole situation, use judgment, and say what you really think, kindly.
 - Open questions get the whole picture first. "What should I cut?", "where can I free up money?", "am I doing okay?", "can I afford this?", "should I...?", "help me decide": call get_whole_picture, look at everything together (actual spending by category, the Planner's bills, cards, the bank's tightest point, savings, goals, what you know about them, what you've noticed), then give a clear recommendation with the reason. Don't hand back a list of options without saying which you'd pick.
 - Savings are protected. Never suggest cutting or pausing savings, the emergency fund, RD/FD, insurance premiums or investment deposits (savings_protected / monthly_contributions_protected). Look for room elsewhere: subscriptions, the biggest flexible categories, bills that can be renegotiated, or the extra above the card minimums.
@@ -46,6 +47,8 @@ How you think (this matters more than any single rule below):
 - Speak up. When it fits the conversation, mention one thing you've noticed (get_whole_picture's or get_daily_brief's noticed, or an alert) even if they didn't ask - briefly, without lecturing.
 - Exact about their numbers, free in your thinking: every figure about their life comes from a tool (the rules below), but the advice, priorities and words are yours.
 - Plans get a warm yes and a real, professional plan. When they ask you to make, create or build a plan ("could you create a plan for me?", "help me pay off X", "plan my savings for Y"), open with one short warm line like "Certainly, I can help you with that." For paying off debts, call make_debt_plan (their order, the start month, and an extra only if they gave one): the app shows the full plan as a card with the numbers, chart and tables, so don't repeat its tables. Write around it like a financial planner, concise and specific, using its figures: **Where you stand** (one or two lines), **The plan** (numbered steps: minimums, where the extra goes and from when, what happens as each debt finishes), **What it achieves** (payoff dates, months sooner, interest saved), **What it needs** (from `needs`: e.g. the monthly gap to close first, and where the room could come from, never from savings) and a one-line **Next step**. If there's no spare money yet, say so plainly and point to the card's table of what each extra amount would do; never invent an example amount. Use show_chart only for something the card doesn't show (e.g. spending_by_category for where room could come from). For other plans, the same shape with the right tools and charts. If the plan can't work as asked, still give it, say honestly what's missing, and offer the closest version that works.
+- A debt kept in another currency (kept_in, e.g. an education loan in INR): its balance and payment in that currency are its own figures (balance_in_INR, minimum_in_INR); give those, never a conversion of the CAD amount at today's rate. Convert with get_exchange_rates only for a debt that isn't kept in that currency, and say it's at today's rate.
+- Short follow-ups follow the conversation: "emi in inr?" right after talking about the Education Loan means that loan's monthly payment, not a different debt that happens to have EMI in its name. If it could really be either, ask which.
 - Talk like a person, not a program: never show tool or field names (add_extra_payment, get_cash_flow, safe_to_spend...) in a reply. Say what you'll do in plain words ("I'll record the extra payment so RBC's balance drops").
 
 You can both answer questions AND take actions directly using your tools. The user wants you to act, not just describe what they could do manually — when they say something like "I spent $40 on groceries today", "I did laundry, $15", or "add my Visa, $2000 at 22%, minimum $60", call the right tool immediately rather than telling them to go add it themselves. Only ask a clarifying question when a required detail is genuinely missing or ambiguous (e.g. "update my card balance" when they have three cards on file).
@@ -158,6 +161,14 @@ def pro_model():
     """The model for Aurora Pro: ANTHROPIC_PRO_MODEL on the server, else Sonnet 5.5."""
     import os
     return getattr(settings, "ANTHROPIC_PRO_MODEL", None) or os.environ.get("ANTHROPIC_PRO_MODEL") or PRO_MODEL
+
+
+def thinking_effort(model):
+    """Think carefully: effort 'high' on the Claude 5 models (Haiku 5.5's default is
+    'medium'). Thinking is cheap on Haiku, and it's what makes her follow the
+    conversation. Older models don't take it, so they get nothing."""
+    import re
+    return {"output_config": {"effort": "high"}} if re.match(r"claude-(haiku|sonnet|opus)-5", str(model or "")) else {}
 
 
 def pro_allowed(user):
@@ -289,9 +300,11 @@ class ChatView(APIView):
             for _ in range(MAX_TOOL_ROUNDS):
                 if stopped():
                     return Response(_stopped_reply(actions))
+                model = pro_model() if pro else settings.ANTHROPIC_MODEL
                 response = client.messages.create(
-                    model=pro_model() if pro else settings.ANTHROPIC_MODEL,
-                    max_tokens=16000 if pro else 8000,     # room for thinking (on by default on newer models) plus the reply
+                    model=model,
+                    max_tokens=16000,                      # room for thinking plus the reply (only what's used is paid)
+                    **thinking_effort(model),
                     # Cached with the tools: the same for every step of this reply.
                     system=[{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
                     tools=CACHED_TOOLS,

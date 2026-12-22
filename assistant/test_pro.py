@@ -56,3 +56,12 @@ class AuroraProTests(TestCase):
         res, model = self.chat()
         self.assertEqual(model, "everyday-model")
         self.assertNotIn("pro", res.data)
+
+
+class ThinkingEffortTests(TestCase):
+    def test_claude_5_models_think_hard_and_older_ones_get_nothing(self):
+        from .views import thinking_effort
+        self.assertEqual(thinking_effort("claude-haiku-5-5"), {"output_config": {"effort": "high"}})
+        self.assertEqual(thinking_effort("claude-sonnet-5-5"), {"output_config": {"effort": "high"}})
+        self.assertEqual(thinking_effort("claude-haiku-4-5"), {})
+        self.assertEqual(thinking_effort(None), {})

@@ -153,6 +153,11 @@ def get_financial_summary(user, **kwargs):
             "apr": str(d.annual_interest_rate),
             "minimum_payment": str(d.minimum_payment),
             "avalanche_order": d.avalanche_order,
+            # A debt kept in another currency (an education loan in INR): its own amounts.
+            **({"kept_in": d.original_currency,
+                f"balance_in_{d.original_currency}": str(d.original_current_balance),
+                f"minimum_in_{d.original_currency}": str(d.original_minimum_payment)}
+               if d.original_currency and d.original_current_balance is not None else {}),
         }
         for d in debts
     ]
