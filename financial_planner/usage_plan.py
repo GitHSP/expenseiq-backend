@@ -305,7 +305,11 @@ def card_status(user, today):
                                        user if out["strategy"] in ("usage", "double") else None,
                                        to_target=out["strategy"] != "double")
         out["this_month_end"] = this_month_end(user, today, cards, limit, current.target if current else None)
-        out["next_month"] = next_month_cards(user, today, cards)
+        from .card_forecast import card_forecast
+        from .services import preview_next_month
+        nxt = preview_next_month(user, today)
+        out["next_month"] = next_month_cards(user, today, cards, nxt)
+        out["with_usual_spending"] = card_forecast(user, today, nxt)
     return out
 
 
@@ -383,7 +387,7 @@ def planner_card_payments(user, today, cards):
     return out
 
 
-def next_month_cards(user, today, cards):
+def next_month_cards(user, today, cards, nxt=None):
     """How the Planner gets to next month's card usage, card by card: the balance now,
     this month's payments still to come off it (not ticked, or ticked but not in the
     balance yet), a month's interest, the start of next month, and next month's
@@ -391,7 +395,7 @@ def next_month_cards(user, today, cards):
     from .services import preview_next_month, projected_balances, still_to_come_off
     pending = still_to_come_off(user, today)
     start = projected_balances(user, today)
-    nxt = preview_next_month(user, today)
+    nxt = nxt or preview_next_month(user, today)
     planned = nxt.get("per_debt", {})
     rows = []
     for c in cards:

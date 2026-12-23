@@ -131,7 +131,18 @@ def build_reminders(user, today=None, days=7):
         "changes": _changes(user, today),
         "uploads": _uploads(user, today),
         "short": _short(user, today),
+        "cards_over": _cards_over(user, today),
     }
+
+
+def _cards_over(user, today):
+    """Months (this one, next one) the cards will likely end over their usage target
+    once usual spending is counted (card_forecast.py)."""
+    from .card_forecast import card_forecast
+    try:
+        return card_forecast(user, today)["warnings"]
+    except Exception:                       # a reminder must never fail because of the forecast
+        return []
 
 
 def _short(user, today):

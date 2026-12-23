@@ -588,13 +588,15 @@ def preview_next_month(user, today=None):
         "extra_to": ", ".join(extra_to) if extra > 0 else "",
         "extra": extra,
         "extras": extras,                         # the extra payments as rows (not in payments/payments_total)
-        "card_usage": _card_usage_after(user, year, month, balances, desired),
+        "card_usage": _card_usage_after(user, year, month, balances, desired, today),
     }
 
 
-def _card_usage_after(user, year, month, balances, desired):
+def _card_usage_after(user, year, month, balances, desired, today):
     """The cards' share of their limits at the start of the month (projected)
-    and after the month's planned payments, next to that month's usage target."""
+    and after the month's planned payments, next to that month's usage target;
+    `expected` adds the usual card spending (card_forecast.py; None without statements)."""
+    from .card_forecast import expected_end, usual_spending
     from .models import Debt
     from .usage_plan import UsageTarget, get_strategy
     cards = [c for c in Debt.objects.filter(user=user, debt_type="credit_card", is_active=True) if c.credit_limit]
@@ -609,10 +611,11 @@ def _card_usage_after(user, year, month, balances, desired):
     after = max(before - paid, Decimal("0"))
     from .usage_plan import target_for
     t = target_for(user, date(year, month, 1))
+    spending, unknown = usual_spending(user, cards, today)
     pct = lambda v: float((v / limit * 100).quantize(Decimal("0.1")))
     return {"before": pct(before), "after": pct(after), "target": t,
             "strategy": get_strategy(user), "balance_after": str(after.quantize(Decimal("0.01"))),
-            "limit": str(limit)}
+            "limit": str(limit), "expected": expected_end(spending, unknown, after, limit, t, year, month)}
 
 
 def _update_plan_totals(plan, desired):

@@ -2264,7 +2264,9 @@ TOOL_SCHEMAS = [
                         "balances; each later month adds interest_added) and pay_off for that month. Use months for any "
                         "'how much in January / February' answer instead of working it out. "
                         "this_month_end: the balance the cards end this month at by the Planner, what's paid and still "
-                        "to pay, and the change from last month's statements."),
+                        "to pay, and the change from last month's statements. "
+                        "with_usual_spending: this month and next with the usual card spending added (from each card's last "
+                        "statements): the likely usage, and warnings where it goes over the target."),
         "input_schema": {"type": "object", "properties": {}},
     },
     {

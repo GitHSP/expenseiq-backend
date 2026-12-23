@@ -80,6 +80,7 @@ def _cards(user):
             "this_month_payments": [{"name": p["name"], "planned": p["planned"], "paid": p["paid"], "left": p["left"]}
                                     for p in s.get("planner_payments") or []],
             "this_month_end": s.get("this_month_end"),
+            "likely_over_target": (s.get("with_usual_spending") or {}).get("warnings"),
             "next_month": {"month": nxt.get("month"), "payments": nxt.get("payments"), "usage": nxt.get("usage")}}
 
 
