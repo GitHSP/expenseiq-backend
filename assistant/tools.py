@@ -2574,7 +2574,8 @@ TOOL_SCHEMAS = [
     {
         "name": "set_pay_hours",
         "description": ("Save the hours the user says they'll work (or worked) in a week, for their pay estimate: 'I'm "
-                        "working 32 hours next week'. For shift times in My day use set_work_hours instead. source "
+                        "working 32 hours next week'. A total for a 2-week paycheque ('72 hours this pay'): send "
+                        "both of its weeks with half each. For shift times in My day use set_work_hours instead. source "
                         "switches the Planner between planned and expected pay: only when the user asks. If the result's "
                         "source is planned, say the Planner still runs on the usual pay."),
         "input_schema": {"type": "object", "properties": {
