@@ -77,7 +77,9 @@ def _cards(user):
     return {"cards": s.get("cards"), "total_balance": s.get("total_balance"), "total_limit": s.get("total_limit"),
             "usage_percent": s.get("usage_percent"), "strategy": s.get("strategy"),
             "this_month_target": s.get("this_month_target"),
-            "this_month_payments": [{"name": p["name"], "pay": p["pay"]} for p in s.get("payments") or []],
+            "this_month_payments": [{"name": p["name"], "planned": p["planned"], "paid": p["paid"], "left": p["left"]}
+                                    for p in s.get("planner_payments") or []],
+            "this_month_end": s.get("this_month_end"),
             "next_month": {"month": nxt.get("month"), "payments": nxt.get("payments"), "usage": nxt.get("usage")}}
 
 

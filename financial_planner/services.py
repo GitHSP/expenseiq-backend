@@ -22,7 +22,7 @@ def toggle_checklist_item(item, paid=None, adjust=True):
     effects the app has always had:
       - ticking ON a debt_min/debt_extra item with a linked debt reduces
         that debt's current_balance (and marks it paid off at zero)
-      - ticking ON a savings item adds its amount to the user's emergency
+      - ticking ON a savings item adds what was put in to the user's emergency
         fund (capped at the target)
     Unticking never triggers these side effects. `paid` (CAD) is what was
     actually paid when it differs from the planned amount, e.g. extra on a card.
@@ -53,7 +53,7 @@ def toggle_checklist_item(item, paid=None, adjust=True):
         if (
             adjust and
             item.linked_debt and
-            item.amount and
+            (item.amount or paid) and
             item.category in ["debt_min", "debt_extra"]
         ):
             debt = item.linked_debt
@@ -73,11 +73,11 @@ def toggle_checklist_item(item, paid=None, adjust=True):
             debt.save()
             debt_updated = debt
 
-        if item.category == "savings" and item.amount:
+        if item.category == "savings" and (item.amount or paid):
             try:
                 fund = EmergencyFund.objects.get(user=user)
                 fund.current_balance = min(
-                    fund.current_balance + Decimal(str(item.amount)),
+                    fund.current_balance + Decimal(str(paid if paid is not None else item.amount)),
                     fund.target_amount
                 )
                 fund.save()
@@ -557,7 +557,7 @@ def preview_next_month(user, today=None):
     # aren't asked for again.
     balances = projected_balances(user, today)
     desired, top_debt = _desired_items(user, year, month, balances)
-    income, payments, extra, extra_to = [], [], Decimal("0.00"), []
+    income, payments, extra, extra_to, extras = [], [], Decimal("0.00"), [], []
     # A third biweekly (fifth weekly) paycheque a couple of months a year: a bonus.
     extra_pay = sum((a for _, a in extra_paycheques(user, desired)), Decimal("0.00"))
     per_debt = {}                                # debt id -> everything planned to it (minimum + extra)
@@ -567,6 +567,9 @@ def preview_next_month(user, today=None):
         if kind == "debt_extra":
             extra += f["amount"]
             extra_to.append(f["linked_debt"].name)
+            if f["amount"] > 0:
+                extras.append({"label": f["label"], "amount": f["amount"], "due_day": f["due_day"],
+                               "category": "debt_extra", "is_auto_debit": False})
             continue
         row = {"label": f["label"], "amount": f["amount"], "due_day": f["due_day"],
                "category": f["category"], "is_auto_debit": f["is_auto_debit"],
@@ -584,6 +587,7 @@ def preview_next_month(user, today=None):
         "extra_paycheques": extra_pay,
         "extra_to": ", ".join(extra_to) if extra > 0 else "",
         "extra": extra,
+        "extras": extras,                         # the extra payments as rows (not in payments/payments_total)
         "card_usage": _card_usage_after(user, year, month, balances, desired),
     }
 

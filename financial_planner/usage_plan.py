@@ -298,11 +298,62 @@ def card_status(user, today):
             out["usage_after_planner"] = float(round(after / limit * 100, 1))
             out["on_track_with_planner"] = after <= allowed
     if limit:
-        # On the usage plan the months are the Planner's own payments; otherwise (highest
-        # rate first) the targets aren't what the Planner pays, so it shows what they'd take.
+        # On the usage plan and double minimums the months are the Planner's own payments;
+        # otherwise (highest rate first) it shows what the targets would take. Double
+        # minimums doesn't pay by the targets, so it stops where the Planner's months stop.
         out["months"] = month_by_month([c for c in cards if c.credit_limit], plan, today,
-                                       user if out["strategy"] == "usage" else None)
+                                       user if out["strategy"] in ("usage", "double") else None,
+                                       to_target=out["strategy"] != "double")
+        out["this_month_end"] = this_month_end(user, today, cards, limit, current.target if current else None)
         out["next_month"] = next_month_cards(user, today, cards)
+    return out
+
+
+def this_month_end(user, today, cards, limit, target):
+    """Where the cards end this month by the Planner: today's balances less only the
+    payments still to come off them (nothing left to pay: they stay where they are),
+    next to this month's target and to last month's statements."""
+    from calendar import monthrange
+    from expenses.models import Statement
+    from .models import Debt
+    from .services import still_to_come_off
+    cards = [c for c in cards if c.credit_limit]
+    pending = still_to_come_off(user, today)
+    now = sum((c.current_balance for c in cards), Decimal("0.00"))
+    end = sum((max(c.current_balance - sum((a for _, a, _ in pending.get(c.id, [])), Decimal("0")), Decimal("0"))
+               for c in cards), Decimal("0.00"))
+    # Every card, so one paid off this month still counts in what was paid.
+    planned = planner_card_payments(user, today, list(Debt.objects.filter(user=user, debt_type="credit_card")))
+    out = {"balance_now": str(now), "paid_this_month": str(sum((Decimal(p["paid"]) for p in planned), Decimal("0.00"))),
+           "still_to_pay": str(sum((Decimal(p["left"]) for p in planned), Decimal("0.00"))),
+           "still_to_come_off": str(now - end), "balance_at_month_end": str(end),
+           "usage_at_month_end": float(round(end / limit * 100, 1)), "target": target}
+    if target:
+        gap = max(end - limit * target / 100, Decimal("0")).quantize(Decimal("1"), rounding=ROUND_UP)
+        out["short_of_target_by"] = str(gap)               # not planned: only if the user pays it
+    # Last month: every card's statement that ended in it (a card without one: no comparison).
+    prev = _add_months(month_start(today), -1)
+    last = Decimal("0.00")
+    for c in cards:
+        st = (Statement.objects.filter(account__debt_id=c.id, new_balance__isnull=False, period_end__gte=prev,
+                                       period_end__lte=date(prev.year, prev.month, monthrange(prev.year, prev.month)[1]))
+              .order_by("-period_end").first())
+        if st is None:
+            last = None
+            break
+        last += st.new_balance
+    # What this month's card statements put on: why the cards can be over the target with
+    # everything paid. A statement covers about a month, so part can be from last month.
+    added = []
+    for st in Statement.objects.filter(account__debt_id__in=[c.id for c in cards], period_end__gte=month_start(today),
+                                       period_end__lte=today).select_related("account__debt").order_by("period_end"):
+        charges = -sum((t.amount for t in st.transactions.all() if t.amount < 0), Decimal("0.00"))
+        interest = last_interest(st) or Decimal("0.00")
+        added.append({"name": st.account.debt.name, "statement_to": st.period_end.isoformat(),
+                      "interest": str(interest), "spending_and_fees": str(charges - interest)})
+    out["added_on_statements"] = added
+    out["last_month_statements"] = str(last) if last is not None and cards else None
+    out["change_from_last_month"] = str(end - last) if last is not None and cards else None
     return out
 
 
@@ -379,13 +430,13 @@ def _add_months(d, n):
     return date(d.year + y, m + 1, 1)
 
 
-def month_by_month(cards, plan, today, user=None):
+def month_by_month(cards, plan, today, user=None, to_target=True):
     """Each planned month, with interest: what comes off the cards that month and
     where usage ends. The first 12 months are the Planner's own plan (the same
     payments as the checklist and Cash flow: minimums, $50 below the statement,
     the usage target; this month, what's still to come off). Later months go on
     from there paying what the target needs, highest rate first, with a month's
-    interest each. An estimate: new spending isn't counted."""
+    interest each (to_target=False: they're left out). An estimate: new spending isn't counted."""
     if not plan:
         return []
     targets = {t.month: t.target for t in plan}
@@ -407,7 +458,7 @@ def month_by_month(cards, plan, today, user=None):
             prev_after = after
             bal = dict(mo["after"])
             m = _add_months(when, 1)
-    while m <= last:
+    while to_target and m <= last:
         interest = Decimal("0")
         if m != first:
             for c in cards:

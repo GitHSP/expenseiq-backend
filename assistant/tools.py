@@ -87,26 +87,29 @@ def _find_one(queryset, field_name, query_value, kind_label):
 # ─────────────────────────────────────────────
 
 def get_upcoming_payments(user, **kwargs):
-    today = date.today()
+    from financial_planner.day_views import local_now
+    today = local_now(user).date()
     plan = MonthlyPlan.objects.filter(user=user, year=today.year, month=today.month).first()
     if not plan:
         return {"ok": False, "message": "No monthly plan found for this month."}
 
-    from financial_planner.paydates import pay_by
+    from financial_planner.paydates import due_date, pay_by
     # Every payment this month, paid or not (overdue ones too): the Planner's
     # amount is the plan; a card's bank minimum is shown beside it.
     items_data = []
     for item in plan.checklist_items.select_related("linked_debt").order_by("due_day", "id"):
         by = pay_by(item.category, plan.year, plan.month, item.due_day) if item.due_day else None
+        due = due_date(plan.year, plan.month, item.due_day) if item.due_day else None
         items_data.append({
             "label": item.label,
             "amount": str(item.amount) if item.amount is not None else None,
             "category": item.category,
             "due_day": item.due_day,
+            "due_date": due.isoformat() if due else None,
             "better_to_pay_by": by.isoformat() if by and item.category in ("debt_min", "debt_extra") else None,
             "paid": item.is_completed,
             "paid_amount": str(item.paid_amount) if item.paid_amount is not None else None,
-            "overdue": bool(not item.is_completed and by and by < today),
+            "overdue": bool(not item.is_completed and due and due < today),
             "linked_debt": item.linked_debt.name if item.linked_debt else None,
             "bank_minimum": str(item.linked_debt.minimum_payment) if item.linked_debt else None,
         })
@@ -1594,7 +1597,12 @@ def get_card_status(user, **kwargs):
     """Credit cards now: balance, limit, usage, and the monthly usage plan."""
     from financial_planner.day_views import local_now
     from financial_planner.usage_plan import card_status
-    return {"ok": True, **card_status(user, local_now(user).date())}
+    s = card_status(user, local_now(user).date())
+    if s.get("strategy") != "usage" and s.get("this_month_target"):
+        s["target_note"] = ("The Planner isn't paying the cards by the target: to_pay_off_this_month and payments are "
+                            "what reaching it WOULD take, not planned payments. What's planned: planner_payments; "
+                            "where the cards end this month: this_month_end.")
+    return {"ok": True, **s}
 
 
 def get_extra_paid(user, **kwargs):
@@ -2254,7 +2262,9 @@ TOOL_SCHEMAS = [
                         "plan (targets by month) and how much must come off the cards to be under this month's target. "
                         "months: each planned month with interest included (this month's interest is already in the Planner "
                         "balances; each later month adds interest_added) and pay_off for that month. Use months for any "
-                        "'how much in January / February' answer instead of working it out."),
+                        "'how much in January / February' answer instead of working it out. "
+                        "this_month_end: the balance the cards end this month at by the Planner, what's paid and still "
+                        "to pay, and the change from last month's statements."),
         "input_schema": {"type": "object", "properties": {}},
     },
     {
@@ -2862,7 +2872,7 @@ TOOL_SCHEMAS = [
         "name": "get_upcoming_payments",
         "description": (
             "This month's Planner payments, paid and unpaid (overdue ones too): label, amount (what the plan "
-            "says to pay), category, due day, better_to_pay_by (cards and loans: a tip, 3 days before the due day), paid, paid amount, overdue, linked debt and the "
+            "says to pay), category, due day, better_to_pay_by (cards and loans: a tip, 3 days before the due day), paid, paid amount, overdue (past the real due date; past better_to_pay_by is NOT overdue), linked debt and the "
             "card's bank minimum. Use it to say what's paid and what's left."
         ),
         "input_schema": {"type": "object", "properties": {}},

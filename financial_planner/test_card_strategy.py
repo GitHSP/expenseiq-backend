@@ -420,6 +420,40 @@ class DoubleMinimumsTests(TestCase):
         self.assertGreaterEqual(extra, Decimal("250.00"))
         self.assertLessEqual(extra, Decimal("252.00"))
 
+    def test_cards_all_paid_stay_where_they_are_even_over_the_target(self):
+        from assistant.picture import _cards
+        from assistant.tools import get_card_status
+        from .services import toggle_checklist_item
+        UsageTarget.objects.create(user=self.user, month=month_start(timezone.localdate()), target=30)
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        plan, _ = get_or_create_current_plan(self.user)
+        before = get_card_status(self.user)["this_month_end"]
+        self.assertEqual((before["still_to_pay"], before["balance_at_month_end"]), ("80.00", "850.00"))
+        for item in plan.checklist_items.filter(linked_debt__debt_type="credit_card"):
+            toggle_checklist_item(item)
+        s = get_card_status(self.user)
+        end = s["this_month_end"]
+        self.assertEqual((end["paid_this_month"], end["still_to_pay"], end["balance_now"], end["balance_at_month_end"]),
+                         ("80.00", "0.00", "850.00", "850.00"))
+        self.assertEqual(end["short_of_target_by"], "550")                 # 30% of the 1,000 still open (Tiny Card is paid off): missing, not planned
+        self.assertIsNone(end["change_from_last_month"])                   # no statements to compare with
+        self.assertEqual((s["months"][0]["pay_off"], s["months"][0]["owed_after"]), ("0", "850.00"))
+        self.assertIn("target_note", s)
+        self.assertEqual(end["added_on_statements"], [])
+        # A statement this month with interest and a purchase says what went on the card.
+        from expenses.models import Account, Statement, StatementTransaction
+        today = timezone.localdate()
+        acc = Account.objects.create(user=self.user, name="Store Visa", kind="credit_card",
+                                     debt=Debt.objects.get(name="Store Card"))
+        st = Statement.objects.create(user=self.user, account=acc, filename="s.pdf", period_start=today.replace(day=1),
+                                      period_end=today, new_balance=Decimal("850.00"))
+        for amount, title in (("-20.00", "INTEREST CHARGES"), ("-45.00", "GROCER"), ("50.00", "PAYMENT THANK YOU")):
+            StatementTransaction.objects.create(user=self.user, account=acc, statement=st, date=today, title=title,
+                                                description=title, amount=Decimal(amount), kind="expense")
+        row = get_card_status(self.user)["this_month_end"]["added_on_statements"][0]
+        self.assertEqual((row["name"], row["interest"], row["spending_and_fees"]), ("Store Card", "20.00", "45.00"))
+        self.assertTrue(all(p["left"] == "0.00" for p in _cards(self.user)["this_month_payments"]))
+
     def test_double_minimums_cover_the_target_so_no_extra(self):
         UsageTarget.objects.create(user=self.user, month=month_start(timezone.localdate()), target=90)
         self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
