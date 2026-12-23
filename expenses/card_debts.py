@@ -56,7 +56,6 @@ def sync_debt(account, force=False):
     if latest.payment_due is not None:
         changes["due_day"] = latest.payment_due.day
     changed = {f: v for f, v in changes.items() if getattr(debt, f) != v}
-    expected = debt.current_balance
     if changed:
         reason = f"From the {account.name} statement ending {latest.period_end:%b} {latest.period_end.day}, {latest.period_end.year}"
         with activity_context(source="import", reason=reason):
@@ -74,7 +73,7 @@ def sync_debt(account, force=False):
         from django.db import transaction
         try:
             with transaction.atomic():
-                check = check_statement(account, debt, latest, expected, debt.current_balance)
+                check = check_statement(account, debt, latest)
         except Exception:                                # never let the comparison stop an import
             check = None
     return {"account": account.name, "debt": debt.name, "balance": str(debt.current_balance),

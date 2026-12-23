@@ -40,12 +40,13 @@ class StatementCheckTests(TestCase):
         r = sync_debt(self.card)
         c = r["check"]
         self.assertTrue(c["lower"])
-        self.assertEqual((c["expected"], c["actual"], c["difference"]), ("1000.00", "700.00", "300.00"))
+        self.assertEqual((c["expected"], c["actual"], c["difference"]), ("916.67", "700.00", "216.67"))
+        self.assertEqual((c["last"], c["expected_interest"]), ("1000.00", "16.67"))       # 1000 - 100 planned + a month at 20%
         self.assertEqual((c["extra_paid"], c["new_extra"]), ("240.00", "240.00"))
-        self.assertIn("Maple Card came down $300.00 more than the Planner expected", c["text"])
+        self.assertIn("Maple Card came down $216.67 more than the Planner expected", c["text"])
         self.assertIn("$240.00 more than the Planner's $100.00", c["text"])
         s = extra_summary(self.user, date.today())
-        self.assertEqual(s["statements"][0]["difference"], "300.00")
+        self.assertEqual(s["statements"][0]["difference"], "216.67")
         self.assertGreaterEqual(float(s["this_year"]["extra"]), 240.0 if self.end.year == date.today().year else 0)
 
     def test_extra_already_noted_isnt_counted_twice(self):
@@ -58,11 +59,40 @@ class StatementCheckTests(TestCase):
         self.statement("1080.00", "100.00", "180.00")
         c = sync_debt(self.card)["check"]
         self.assertFalse(c["lower"])
-        self.assertIn("$80.00 higher than the Planner expected", c["text"])
-        self.assertIn("$180.00 of spending", c["text"])
+        self.assertIn("$163.33 higher than the Planner expected", c["text"])
+        self.assertIn("$180.00 of purchases went on it", c["text"])
+        self.assertIn("the card went up $80.00", c["text"])
+
+    def test_interest_fees_and_purchases_apart(self):
+        st = self.statement("1085.00", "100.00", "50.00")
+        for title, amount in (("PURCHASE INTEREST", "-110.00"), ("ANNUAL FEE", "-25.00")):
+            StatementTransaction.objects.create(user=self.user, account=self.card, statement=st, date=self.end,
+                                                title=title, description=title, amount=Decimal(amount), kind="skipped")
+        c = sync_debt(self.card)["check"]
+        self.assertEqual((c["purchases"], c["interest"], c["fees"], c["change"]), ("50.00", "110.00", "25.00", "85.00"))
+        self.assertIn("$50.00 of purchases, $110.00 of interest and $25.00 of fees went on it", c["text"])
+        st.previous_balance = Decimal("990.00")                              # the printed figures win
+        st.save()
+        c = extra_summary(self.user, date.today())["statements"][0]
+        self.assertEqual((c["last"], c["change"]), ("990.00", "95.00"))
+        self.assertEqual(c["expected"], "906.50")                            # 990 - 100 + 16.50
+
+    def test_the_planner_balance_doesnt_matter(self):
+        self.debt.current_balance = Decimal("870.00")                        # whatever it was typed in as
+        self.debt.save()
+        self.statement("1080.00", "100.00", "180.00")
+        self.assertEqual(sync_debt(self.card)["check"]["difference"], "-163.33")
+
+    def test_no_split_without_the_statement(self):
+        st = self.statement("1085.00", "100.00", "185.00")
+        sync_debt(self.card)
+        st.delete()                                                          # no split without the statement
+        c = extra_summary(self.user, date.today())["statements"][0]
+        self.assertIsNone(c["interest"])
+        self.assertIn("$185.00 of spending, fees and interest", c["text"])
 
     def test_no_check_when_it_matches_or_on_a_relink(self):
-        self.statement("1000.40", "100.00", "100.40")
+        self.statement("916.70", "100.00", "16.70")           # only the interest the Planner expected
         self.assertIsNone(sync_debt(self.card)["check"])
         self.debt.current_balance = Decimal("500")
         self.debt.save()
@@ -77,4 +107,4 @@ class StatementCheckTests(TestCase):
         client = APIClient()
         client.force_authenticate(self.user)
         rows = client.get("/api/statements/accounts/").data["accounts"]
-        self.assertIn("came down $300.00", rows[0]["statement_check"]["text"])
+        self.assertIn("came down $216.67", rows[0]["statement_check"]["text"])

@@ -222,7 +222,10 @@ def _statement_checks(user, today):
     rows = recent_checks(user, today)
     return {"cards": rows, "note": ("When a card statement came in lower than the Planner expected, the text says why "
                                     "(paid over the plan, spending). Mention it warmly when it's relevant: it's money "
-                                    "the user already put to work.")} if rows else None
+                                    "the user already put to work. expected = the last statement, less the planned payments, plus a month's "
+                                    "interest. When a card is higher, purchases, interest and fees "
+                                    "say what went on it; change is how the card's own balance moved since its last "
+                                    "statement (above 0: it went up even after the payment).")} if rows else None
 
 
 def list_expenses(user, category=None, date_from=None, date_to=None, limit=10, **kwargs):
@@ -2104,6 +2107,16 @@ TOOL_HANDLERS = {
     "delete_recurring_payment": delete_recurring_payment,
 }
 
+def set_theme(user, theme=None, **kwargs):
+    """Dark or light. Nothing is stored here: the app switches on the device the
+    user is asking from (App.js, handleAssistantActions)."""
+    if theme not in ("dark", "light"):
+        return {"ok": False, "message": "Say dark or light."}
+    return {"ok": True, "message": f"Switched to {theme} mode."}
+
+
+TOOL_HANDLERS["set_theme"] = set_theme
+
 # Tools whose successful result should be surfaced to the frontend as an
 # "action" (so the UI can show a toast / refresh the relevant screen).
 MUTATING_TOOLS = {
@@ -2120,6 +2133,7 @@ MUTATING_TOOLS = {
     "set_pay_hours", "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
     "fix_shortfall", "undo_shortfall_fix", "resolve_review", "accept_category_suggestions",
     "add_trip", "update_trip", "update_bank_balance", "set_card_usage_plan", "add_credit_score",
+    "set_theme",
 }
 
 
@@ -2128,6 +2142,13 @@ MUTATING_TOOLS = {
 # ─────────────────────────────────────────────
 
 TOOL_SCHEMAS = [
+    {
+        "name": "set_theme",
+        "description": ("Switch the app between dark and light mode on the device the user is on, straight away "
+                        "('dark mode', 'make it white'). Nothing else about the app's look can be changed: say so if asked."),
+        "input_schema": {"type": "object", "properties": {"theme": {"type": "string", "enum": ["dark", "light"]}},
+                         "required": ["theme"]},
+    },
     {
         "name": "get_my_day",
         "description": ("My day: today's and tomorrow's dates (the user's local time), today's and tomorrow's plans "

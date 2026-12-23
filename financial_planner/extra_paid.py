@@ -5,6 +5,7 @@ the plan), the extra over the plan, and whether the payments show up on the bank
 statements uploaded so far. Extra payments outside the plan are kept here, not
 in the checklist, so the Planner's monthly refresh never touches them.
 """
+import re
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -13,6 +14,7 @@ from django.db import models, transaction
 
 D0 = Decimal("0.00")
 CARD_CATEGORIES = ("debt_min", "debt_extra")
+INTEREST_RE = re.compile(r"\binterest|\bint charges?\b", re.I)
 
 
 class ExtraPayment(models.Model):
@@ -36,8 +38,8 @@ class StatementCheck(models.Model):
     card = models.CharField(max_length=120)
     period_start = models.DateField()
     period_end = models.DateField()
-    expected = models.DecimalField(max_digits=12, decimal_places=2)       # the Planner's balance before the statement
-    actual = models.DecimalField(max_digits=12, decimal_places=2)         # the balance the statement gives
+    expected = models.DecimalField(max_digits=12, decimal_places=2)       # last statement - planned payments + interest
+    actual = models.DecimalField(max_digits=12, decimal_places=2)         # the statement's balance
     paid = models.DecimalField(max_digits=12, decimal_places=2)           # payments and credits on the statement
     planned = models.DecimalField(max_digits=12, decimal_places=2)        # the Planner's payments due in the period
     recorded_extra = models.DecimalField(max_digits=12, decimal_places=2, default=0)   # extras already noted
@@ -136,12 +138,19 @@ def _planned_between(user, debt, start, end):
     return planned, noted
 
 
-def check_statement(account, debt, statement, expected, actual):
-    """Keep how a new statement compares with the Planner's balance. Returns the
-    check as a dict (see check_brief), or None when they agree (within $1)."""
-    expected, actual = Decimal(expected), Decimal(actual)
-    if abs(expected - actual) < 1:
-        return None
+def _expected(debt, statement, planned, paid, spent):
+    """What the Planner expects a statement to say: the last statement's balance, less the
+    payments planned, plus a month's interest at the card's rate (as the Planner adds it;
+    none when the plan paid the card off). {"last", "expected_interest", "expected", "actual"}"""
+    actual = statement.new_balance
+    last = statement.previous_balance if statement.previous_balance is not None else actual + paid - spent
+    interest = (last * debt.monthly_interest_rate).quantize(Decimal("0.01")) if last > planned else D0
+    return {"last": last, "expected_interest": interest, "expected": last - planned + interest, "actual": actual}
+
+
+def check_statement(account, debt, statement):
+    """Keep how a new statement compares with what the Planner expected of it. Returns
+    the check as a dict (see check_brief), or None when they agree (within $1)."""
     paid = spent = D0
     for tx in statement.transactions.all():
         if tx.amount > 0:
@@ -149,18 +158,48 @@ def check_statement(account, debt, statement, expected, actual):
         else:
             spent -= tx.amount
     planned, noted = _planned_between(account.user, debt, statement.period_start, statement.period_end)
+    f = _expected(debt, statement, planned, paid, spent)
+    if abs(f["expected"] - f["actual"]) < 1:
+        return None
     row, _ = StatementCheck.objects.update_or_create(
         debt=debt, period_end=statement.period_end,
         defaults={"user": account.user, "card": account.name[:120], "period_start": statement.period_start,
-                  "expected": expected, "actual": actual, "paid": paid, "planned": planned,
+                  "expected": f["expected"], "actual": f["actual"], "paid": paid, "planned": planned,
                   "recorded_extra": noted, "spent": spent})
     return check_brief(row)
+
+
+def _from_statement(c):
+    """The check worked out from its statement: what was expected (see _expected), what went
+    on the card, split up, and how the balance moved since the statement before:
+    {"purchases", "interest", "fees", "change"} (change > 0: it went up). The split is None
+    when the statement is gone or its lines no longer add up to the check."""
+    from expenses.income_policy import is_charge
+    from expenses.models import Statement
+    out = {"last": None, "expected_interest": None, "expected": c.expected, "actual": c.actual,
+           "purchases": None, "interest": None, "fees": None, "change": c.spent - c.paid}
+    st = (Statement.objects.filter(user=c.user_id, account__debt=c.debt_id, period_start=c.period_start, period_end=c.period_end)
+          .order_by("-id").prefetch_related("transactions").first())
+    if st is None or st.new_balance is None:
+        return out
+    out.update(_expected(c.debt, st, c.planned, c.paid, c.spent))
+    out["change"] = out["actual"] - out["last"]
+    split = {"purchases": D0, "interest": D0, "fees": D0}
+    for tx in st.transactions.all():
+        if tx.amount < 0:
+            text = tx.description or tx.title                           # as the bank printed it
+            kind = "purchases" if not is_charge(text) else "interest" if INTEREST_RE.search(text) else "fees"
+            split[kind] -= tx.amount
+    if sum(split.values(), D0) == c.spent:
+        out.update(split)
+    return out
 
 
 def check_brief(c):
     """The check in plain words. extra_paid: paid over the Planner's payments;
     new_extra: the part of it not noted before (ticked over the plan, or extras)."""
-    diff = c.expected - c.actual                          # > 0: lower than the Planner expected
+    f = _from_statement(c)
+    diff = f["expected"] - f["actual"]                        # > 0: lower than the Planner expected
     extra = max(c.paid - c.planned, D0)
     new_extra = max(extra - c.recorded_extra, D0)
     name = c.debt.name if c.debt_id else c.card
@@ -174,13 +213,19 @@ def check_brief(c):
     elif c.planned - c.paid >= 1:
         why.append(f"you paid ${c.paid:,.2f} on this statement, ${c.planned - c.paid:,.2f} less than the Planner's ${c.planned:,.2f}")
     if c.spent >= 1:
-        why.append(f"${c.spent:,.2f} of spending, fees and interest went on it")
+        parts = [f"${f[k]:,.2f} of {k}" for k in ("purchases", "interest", "fees") if f[k]]
+        parts = ", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else "".join(parts)
+        why.append(f"{parts or f'${c.spent:,.2f} of spending, fees and interest'} went on it")
     why = "; ".join(why)
     text = head + (f" {why[:1].upper()}{why[1:]}." if why else "")
+    change = f["change"]
+    if abs(change) >= 1:
+        text += f" Since the last statement the card went {'up' if change > 0 else 'down'} ${abs(change):,.2f}."
     return {"id": c.id, "debt_id": c.debt_id, "name": name, "card": c.card,
             "period_start": c.period_start.isoformat(), "period_end": c.period_end.isoformat(),
-            "expected": _money(c.expected), "actual": _money(c.actual), "difference": _money(diff),
+            "difference": _money(diff),
             "lower": diff > 0, "paid": _money(c.paid), "planned": _money(c.planned), "spent": _money(c.spent),
+            **{k: _money(v) if v is not None else None for k, v in f.items()},
             "extra_paid": _money(extra), "new_extra": _money(new_extra), "text": text}
 
 
@@ -190,7 +235,9 @@ def recent_checks(user, today, days=62):
     for c in StatementCheck.objects.filter(user=user, period_end__gte=today - timedelta(days=days)).select_related("debt"):
         if c.debt_id not in seen:
             seen.add(c.debt_id)
-            out.append(check_brief(c))
+            brief = check_brief(c)
+            if abs(Decimal(brief["difference"])) >= 1:
+                out.append(brief)
     return out
 
 
