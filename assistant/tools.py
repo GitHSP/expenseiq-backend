@@ -1712,11 +1712,11 @@ def set_card_usage_plan(user, targets=None, step_down=None, strategy=None, rule=
                     if hit is None:
                         return {"ok": False, "message": f"No single debt (not a card) matches '{kwargs['leftover_debt']}'."}
                     pick = hit["id"]
-                set_strategy(user, strategy, leftover=pick)
+                set_strategy(user, strategy, leftover=pick, base=kwargs.get("double_base") if strategy == "double" else None)
                 if strategy == "double":
-                    from financial_planner.usage_plan import leftover_debt
+                    from financial_planner.usage_plan import double_base, leftover_debt
                     to = leftover_debt(user)
-                    parts.append("cards paid double their bank minimums, the leftover to " + (to.name if to else "no debt yet"))
+                    parts.append(f"cards paid double their bank minimums, at least ${double_base(user):,.0f} each, the leftover to " + (to.name if to else "no debt yet"))
                 else:
                     parts.append("cards paid by " + ("the usage targets" if strategy == "usage" else "avalanche (highest rate first)"))
     except ValueError as e:
@@ -2320,7 +2320,7 @@ TOOL_SCHEMAS = [
                         "override it). '5% less every month from 90%' for a fixed few months -> step_down {start: 90, step: 5}. "
                         "strategy: how the Planner pays the cards beyond the minimums: 'avalanche' (all the surplus to the "
                         "highest-rate card), 'usage' (enough on each card to be under that month's target) or "
-                        "'double' (every card pays twice its bank minimum; what the usage plan would have paid the "
+                        "'double' (every card pays twice its bank minimum, never less than double_base, default $100; what the usage plan would have paid the "
                         "cards that month beyond that goes to one debt that isn't a card, leftover_debt, default the "
                         "highest-rate one; with no usage target that month, all that's left over; EMIs keep their own payments)."),
         "input_schema": {"type": "object", "properties": {
@@ -2335,7 +2335,8 @@ TOOL_SCHEMAS = [
                 "step": {"type": "number", "description": "How much lower each month, in %"},
                 "floor": {"type": "number", "description": "Where it stops, in % (0 = until paid off; default 30)"}}},
             "strategy": {"type": "string", "enum": ["avalanche", "usage", "double"]},
-            "leftover_debt": {"type": "string", "description": "With strategy 'double': the debt that gets the leftover, by name"}}},
+            "leftover_debt": {"type": "string", "description": "With strategy 'double': the debt that gets the leftover, by name"},
+            "double_base": {"type": "number", "description": "With strategy 'double': the least each card pays, in CAD (0 = none)"}}},
     },
     {
         "name": "get_bank_balance",

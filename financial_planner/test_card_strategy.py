@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 
 from .models import Debt, RecurringItem
 from .services import get_or_create_current_plan
-from .usage_plan import UsageTarget, month_start
+from .usage_plan import CardStrategy, UsageTarget, month_start
 
 
 class CardStrategyTests(TestCase):
@@ -363,6 +363,33 @@ class DoubleMinimumsTests(TestCase):
         Debt.objects.create(user=self.user, name="Car Loan", debt_type="loan", current_balance=5000,
                             annual_interest_rate="6", minimum_payment=200, due_day=9)
         RecurringItem.objects.create(user=self.user, label="Pay", amount=1000, category="income", due_day=15)
+        CardStrategy.objects.create(user=self.user, double_base=0)           # the base has its own tests below
+
+    def test_at_least_the_base_on_every_card(self):
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double", "double_base": 100}, format="json")
+        items = self.items()
+        self.assertEqual(items["Store Card"], Decimal("100.00"))                   # 2 x 25 is less than 100
+        self.assertEqual(items["Tiny Card"], Decimal("30.00"))                     # never more than it owes
+        self.assertEqual(items["Study Loan"], Decimal("620.00"))                   # 50 less left over for the loan
+        Debt.objects.filter(name="Store Card").update(minimum_payment=60)
+        r = self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        self.assertEqual(r.data["double_base"], "100.00")                          # kept
+        self.assertEqual(self.items()["Store Card"], Decimal("120.00"))            # twice the minimum is more
+        for bad in (-1, "abc", 9000, "NaN"):
+            self.assertEqual(self.client.put("/api/fp/usage-plan/", {"strategy": "double", "double_base": bad}, format="json").status_code, 400)
+
+    def test_the_base_leaves_cards_already_paid_and_the_loan_alone(self):
+        from .services import toggle_checklist_item
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        plan, _ = get_or_create_current_plan(self.user)
+        for item in plan.checklist_items.filter(linked_debt__debt_type="credit_card"):
+            toggle_checklist_item(item)
+        before = self.items()
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double", "double_base": 100}, format="json")
+        self.assertEqual(self.items(), before)
+        from .services import preview_next_month
+        nxt = {r["label"]: r["amount"] for r in preview_next_month(self.user)["payments"]}
+        self.assertEqual(nxt["Store Card payment (at least $100 a card)"], Decimal("100.00"))
 
     def items(self):
         plan, _ = get_or_create_current_plan(self.user)

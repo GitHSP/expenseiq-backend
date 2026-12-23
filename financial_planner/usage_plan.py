@@ -32,6 +32,8 @@ class CardStrategy(models.Model):
     # to this one debt (e.g. the education loan). Other debts keep their own payments.
     leftover_debt = models.ForeignKey("financial_planner.Debt", null=True, blank=True, on_delete=models.SET_NULL,
                                       related_name="+")
+    # Double minimums never pay a card less than this (or what it owes, if less). 0 = no base.
+    double_base = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("100.00"))
     # The usage plan as a rule: start% in rule_from's month, step% lower each month after,
     # never below floor% (0: until the cards are paid off). Every month works itself out;
     # a month saved by hand (UsageTarget) overrides it.
@@ -111,6 +113,12 @@ def get_strategy(user):
     return CardStrategy.objects.filter(user=user).values_list("mode", flat=True).first() or "avalanche"
 
 
+def double_base(user):
+    """The least a card pays on double minimums (CAD)."""
+    v = CardStrategy.objects.filter(user=user).values_list("double_base", flat=True).first()
+    return Decimal("100.00") if v is None else v
+
+
 def leftover_choices(user):
     """The debts that can take the leftover on double minimums: every active debt
     that isn't a card, highest rate first."""
@@ -132,7 +140,7 @@ def leftover_debt(user):
 DEFAULT_START, DEFAULT_STEP, DEFAULT_MONTHS = 90, 5, 12
 
 
-def set_strategy(user, mode, today=None, leftover=None):
+def set_strategy(user, mode, today=None, leftover=None, base=None):
     """Picking the usage plan with no targets from this month on fills them in:
     90% this month, 5% lower each month until the cards are paid off, so the
     Planner always has a target to follow. Returns the targets filled in, or None."""
@@ -146,6 +154,14 @@ def set_strategy(user, mode, today=None, leftover=None):
         if debt is None:
             raise ValueError("The leftover goes to one of your debts that isn't a card.")
         defaults["leftover_debt"] = debt
+    if base is not None:
+        try:
+            base = Decimal(str(base)).quantize(Decimal("0.01"))
+        except ArithmeticError:
+            raise ValueError("The least per card must be an amount like 100.")
+        if not base.is_finite() or not 0 <= base <= 5000:
+            raise ValueError("The least per card must be between 0 and 5,000.")
+        defaults["double_base"] = base
     CardStrategy.objects.update_or_create(user=user, defaults=defaults)
     first = month_start(today or timezone.localdate())
     if mode == "usage" and not get_rule(user) and not UsageTarget.objects.filter(user=user, month__gte=first).exists():
@@ -277,6 +293,7 @@ def card_status(user, today):
                     "from": rule.rule_from.strftime("%Y-%m")} if rule else None,
            "this_month_target": current.target if current else None,
            "strategy": get_strategy(user),
+           "double_base": str(double_base(user)),
            "leftover_debt": _brief(leftover_debt(user)),
            "leftover_choices": [_brief(d) for d in leftover_choices(user)]}
     if current and limit:

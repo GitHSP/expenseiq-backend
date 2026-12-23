@@ -886,7 +886,7 @@ class UsagePlanView(APIView):
                               today=local_now(request.user).date())
                 if strategy is not None:
                     set_strategy(request.user, strategy, today=local_now(request.user).date(),
-                                 leftover=request.data.get("leftover_debt"))
+                                 leftover=request.data.get("leftover_debt"), base=request.data.get("double_base"))
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         sync_current_month(request.user)

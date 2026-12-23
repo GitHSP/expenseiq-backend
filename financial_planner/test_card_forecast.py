@@ -25,7 +25,7 @@ class CardForecastTests(TestCase):
                                         credit_limit=Decimal("1000"), annual_interest_rate=Decimal("0"),
                                         minimum_payment=Decimal("10"), due_day=5)
         self.account = Account.objects.create(user=self.user, name="Maple Visa", kind="credit_card", debt=self.card)
-        set_strategy(self.user, "double", TODAY)
+        set_strategy(self.user, "double", TODAY, base=0)
         for month, target in ((date(2026, 12, 1), 90), (date(2027, 1, 1), 87)):
             UsageTarget.objects.create(user=self.user, month=month, target=target)
         patcher = mock.patch("django.utils.timezone.localdate", return_value=TODAY)

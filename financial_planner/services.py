@@ -401,12 +401,20 @@ def _planned_items(user, year=None, month=None, balances=None):
                 f["amount"] = paid[key]
         ticked_elsewhere = sum((v for k, v in paid.items() if k not in keys), Decimal("0.00"))   # e.g. a card paid off since
 
-    # Double minimums: every card pays twice its bank minimum (never more than it owes).
+    # Double minimums: every card pays twice its bank minimum, and at least the base the
+    # user set (never more than it owes). A card already paid this month stays as it was paid.
     if double:
+        from .usage_plan import double_base
+        base = double_base(user)
         for debt in debts:
             if debt.debt_type != "credit_card":
                 continue
-            want = min(debt.minimum_payment * 2, debt.current_balance)
+            twice = debt.minimum_payment * 2
+            want = min(max(twice, base), debt.current_balance)
+            how = "double the minimum" if twice >= base else f"at least ${base:,.0f} a card"
+            if any(key in paid for key, f in desired if f.get("linked_debt") is not None and f["linked_debt"].id == debt.id
+                   and f["category"] in ("debt_min", "debt_extra")):
+                continue
             rows = [f for _, f in desired if f.get("linked_debt") is not None and f["linked_debt"].id == debt.id
                     and f["category"] in ("debt_min", "debt_extra")]
             have = sum((f["amount"] for f in rows), Decimal("0.00"))
@@ -415,11 +423,11 @@ def _planned_items(user, year=None, month=None, balances=None):
                 continue
             if row is not None:
                 row["amount"] += want - have
-                row["label"] = f"{debt.name} payment (double the minimum)"
+                row["label"] = f"{debt.name} payment ({how})"
                 row["original_amount"], row["original_currency"] = None, ""
             else:
                 desired.append((("debt_extra", debt.id), dict(
-                    label=f"{debt.name} payment (double the minimum)", amount=want - have, due_day=debt.due_day,
+                    label=f"{debt.name} payment ({how})", amount=want - have, due_day=debt.due_day,
                     category="debt_extra", is_auto_debit=False, linked_debt=debt)))
 
     # Whatever is left after every planned payment goes to the avalanche target.
