@@ -268,6 +268,8 @@ def _planned_items(user, year=None, month=None, balances=None):
             category="savings", is_auto_debit=False,
         )))
 
+    from .pay_hours import load, pay_for
+    hourly = load(user, expected_only=True)      # incomes planned from the hours typed in
     paid_by_recurring = set()      # debts whose payment is a recurring item
     for rec in RecurringItem.objects.filter(user=user, is_active=True).select_related("debt").prefetch_related("investments"):
         ends = recurring_end(rec)
@@ -294,8 +296,13 @@ def _planned_items(user, year=None, month=None, balances=None):
             for d in paydays(rec, year, month):
                 if ends and d > ends:
                     continue
-                desired.append((("recurring", rec.id, d.day), dict(
-                    label=f"{rec.label} ({d:%b} {d.day})", due_day=d.day, **common)))
+                fields = dict(label=f"{rec.label} ({d:%b} {d.day})", due_day=d.day, **common)
+                if rec.category == "income" and rec.id in hourly:
+                    p = pay_for(rec, *hourly[rec.id], d)
+                    if p["entered"]:
+                        fields.update(amount=p["amount"], original_amount=None, original_currency="",
+                                      pay_weeks=p["weeks"])
+                desired.append((("recurring", rec.id, d.day), fields))
             continue
         step = RecurringItem.MONTH_STEP.get(rec.frequency)
         if step:
@@ -861,7 +868,7 @@ def refresh_average_pay(user, only=None):
         words = rec.average_from.strip()
         lines = StatementTransaction.objects.filter(user=user).filter(
             Q(description__icontains=words) | Q(title__icontains=words))
-        lines = lines.filter(amount__gt=0) if rec.category == "income" else lines.filter(amount__lt=0)
+        lines = lines.filter(amount__gt=0).exclude(kind="not_income") if rec.category == "income" else lines.filter(amount__lt=0)
         deposits = list(lines.order_by("-date", "-id")[:4])
         if not deposits:
             if rec.average_of:

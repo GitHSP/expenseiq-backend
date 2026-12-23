@@ -1156,6 +1156,47 @@ def resolve_review(user, action, ids=None, category="", merchant="", remember=Tr
                    remember=remember is not False)
 
 
+def get_pay_hours(user, **kwargs):
+    """Planned, expected (from hours) and actual income."""
+    from financial_planner.day_views import local_now
+    from financial_planner.pay_hours import overview
+    return {"ok": True, **overview(user, local_now(user).date())}
+
+
+def set_pay_hours(user, weeks=None, source=None, income=None, **kwargs):
+    """weeks: [{"week_of": "YYYY-MM-DD" (any day in it), "hours": 32}]"""
+    from datetime import timedelta
+    from financial_planner.day_views import local_now
+    from financial_planner.pay_hours import Bad, HourlyPay, overview, save
+    rows = HourlyPay.objects.filter(user=user, recurring_item__is_active=True).select_related("recurring_item")
+    if income:
+        rows = rows.filter(recurring_item__label__icontains=income)
+    rows = list(rows)
+    if not rows:
+        return {"ok": False, "message": "No income is set up for hours yet. The user sets take-home per hour once in "
+                                        "Planner > Payments > Income."}
+    if len(rows) > 1:
+        return {"ok": False, "message": "Which income? " + ", ".join(r.recurring_item.label for r in rows)}
+    rec, today = rows[0].recurring_item, local_now(user).date()
+    known = [date.fromisoformat(w["start"]) for i in overview(user, today)["items"] if i["id"] == rec.id
+             for p in i["pays"] for w in p["weeks"]]
+    out = {}
+    for w in weeks or []:
+        try:
+            day = date.fromisoformat(str(w["week_of"])[:10])
+        except (KeyError, TypeError, ValueError):
+            return {"ok": False, "message": "week_of must be a date like 2027-01-04."}
+        start = next((s for s in known if s <= day <= s + timedelta(days=6)), None)
+        if start is None:
+            return {"ok": False, "message": f"{day} isn't in the weeks shown ({known[0]} to {known[-1] + timedelta(days=6)})."}
+        out[start.isoformat()] = w.get("hours")
+    try:
+        save(user, rec.id, weeks=out, source=source)
+    except Bad as e:
+        return {"ok": False, "message": str(e)}
+    return {"ok": True, "message": f"Saved hours for {rec.label}.", **overview(user, today)}
+
+
 def get_forecast(user, when=None, **kwargs):
     """The Forecast page: next 12 months and 5 years, Canada and the India account."""
     from financial_planner.forecast import build, find
@@ -2019,6 +2060,7 @@ TOOL_HANDLERS = {
     "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
     "check_premiums": check_premiums,
     "make_debt_plan": make_debt_plan, "get_forecast": get_forecast, "get_review": get_review, "resolve_review": resolve_review, "check_categories": check_categories, "accept_category_suggestions": accept_category_suggestions, "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
+    "get_pay_hours": get_pay_hours, "set_pay_hours": set_pay_hours,
     "get_my_day": get_my_day, "set_work_hours": set_work_hours, "add_time_goal": add_time_goal,
     "add_day_task": add_day_task, "plan_day": plan_day, "tick_slot": tick_slot, "log_smoke": log_smoke,
     "set_debt_order": set_debt_order,
@@ -2075,7 +2117,7 @@ MUTATING_TOOLS = {
     "add_recurring_payment", "update_recurring_payment", "delete_recurring_payment",
     "add_rule", "delete_rule", "set_budget", "delete_budget", "remember", "forget",
     "update_investment_value", "add_chit_payment", "add_goal", "add_to_goal", "delete_goal",
-    "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
+    "set_pay_hours", "set_work_hours", "add_time_goal", "add_day_task", "plan_day", "tick_slot", "log_smoke", "set_debt_order",
     "fix_shortfall", "undo_shortfall_fix", "resolve_review", "accept_category_suggestions",
     "add_trip", "update_trip", "update_bank_balance", "set_card_usage_plan", "add_credit_score",
 }
@@ -2520,6 +2562,28 @@ TOOL_SCHEMAS = [
             "category": {"type": "string"}, "merchant": {"type": "string"},
             "remember": {"type": "boolean", "description": "Make a rule for future statements (default true)"}},
             "required": ["action"]},
+    },
+    {
+        "name": "get_pay_hours",
+        "description": ("Hourly pay: each paycheque's planned (usual), expected (from the hours typed per week) and "
+                        "actual (statement deposit) amount, the same by month for all income, which one the Planner "
+                        "runs on (setup.source), and next month's money left. Use for 'what will my pay be', "
+                        "'how did my income compare'. Take-home per hour is an estimate after tax."),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_pay_hours",
+        "description": ("Save the hours the user says they'll work (or worked) in a week, for their pay estimate: 'I'm "
+                        "working 32 hours next week'. For shift times in My day use set_work_hours instead. source "
+                        "switches the Planner between planned and expected pay: only when the user asks. If the result's "
+                        "source is planned, say the Planner still runs on the usual pay."),
+        "input_schema": {"type": "object", "properties": {
+            "weeks": {"type": "array", "items": {"type": "object", "properties": {
+                "week_of": {"type": "string", "description": "YYYY-MM-DD, any day in that week"},
+                "hours": {"type": ["number", "null"], "description": "null clears it (usual pay)"}},
+                "required": ["week_of", "hours"]}},
+            "source": {"type": "string", "enum": ["planned", "expected"]},
+            "income": {"type": "string", "description": "Which income, if more than one is hourly"}}},
     },
     {
         "name": "get_forecast",

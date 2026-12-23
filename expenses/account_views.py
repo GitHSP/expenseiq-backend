@@ -487,7 +487,7 @@ class TransactionDetailView(APIView):
     {bills_month: "YYYY-MM" | null} sorts a roommate's transfer: the month's bills it
     pays for (null = the month it posted in); {for_bills: false} = not for the bills."""
     permission_classes = [IsAuthenticated]
-    KINDS = ("expense", "income", "transfer", "skipped")
+    KINDS = ("expense", "income", "transfer", "skipped", "not_income")
 
     def patch(self, request, pk):
         tx = (StatementTransaction.objects.filter(user=request.user, pk=pk)
@@ -513,6 +513,8 @@ class TransactionDetailView(APIView):
         if kind not in self.KINDS:
             return Response({"error": "kind must be expense, income, transfer or skipped."},
                             status=status.HTTP_400_BAD_REQUEST)
+        if kind == "not_income" and (tx.amount <= 0 or tx.account.kind == "credit_card"):
+            return Response({"error": "Only a deposit can be marked as not income."}, status=status.HTTP_400_BAD_REQUEST)
         category = request.data.get("category") or ""
         if kind == "expense" and tx.account.kind == "credit_card":
             kind = "card"                        # a card purchase: counted when the card is paid
@@ -615,6 +617,39 @@ class RuleDetailView(APIView):
         if not deleted:
             return Response({"error": "Rule not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class IncomeReviewView(APIView):
+    """GET /api/statements/income-review/?month=YYYY-MM: a month's deposits, counted or left out.
+    POST {action, id, reason, repeat, month}: put one right (expenses/income_review.py)."""
+    permission_classes = [IsAuthenticated]
+
+    def _month(self, value):
+        try:
+            return f"{date(*map(int, str(value).split('-')), 1):%Y-%m}" if value else None
+        except (TypeError, ValueError):
+            return False
+
+    def _reply(self, request, value, **extra):
+        from .income_review import month_income
+        ym = self._month(value)
+        if ym is False:
+            return Response({"error": "month must look like 2026-09."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({**month_income(request.user, ym), **extra})
+
+    def get(self, request):
+        return self._reply(request, request.query_params.get("month"))
+
+    def post(self, request):
+        from .income_review import resolve
+        d = request.data
+        if self._month(d.get("month")) is False:
+            return self._reply(request, d.get("month"))
+        r = resolve(request.user, d.get("action"), d.get("id"), d.get("reason") or "other", d.get("repeat") is True,
+                    self._month(d.get("month")))
+        if not r["ok"]:
+            return Response({"error": r["message"]}, status=status.HTTP_400_BAD_REQUEST)
+        return self._reply(request, d.get("month"), message=r["message"])
 
 
 class ReviewView(APIView):

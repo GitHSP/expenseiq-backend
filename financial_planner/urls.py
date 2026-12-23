@@ -1,5 +1,5 @@
 from django.urls import path
-from . import funds, views
+from . import funds, pay_hours, views
 
 urlpatterns = [
     # ── Debts ──
@@ -21,6 +21,9 @@ urlpatterns = [
     # ── Recurring payments ──
     path('recurring/',          views.RecurringItemListCreateView.as_view(),     name='fp-recurring-list'),
     path('recurring/<int:pk>/', views.RecurringItemDetailView.as_view(),         name='fp-recurring-detail'),
+
+    # ── Hourly pay: planned, expected and actual income ──
+    path('pay-hours/',          pay_hours.PayHoursView.as_view(),                name='fp-pay-hours'),
 
     # ── Emergency Fund ──
     path('emergency-fund/',     views.EmergencyFundView.as_view(),               name='fp-emergency-fund'),

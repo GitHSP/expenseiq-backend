@@ -135,7 +135,7 @@ class RecurringItemSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'label', 'amount', 'original_amount', 'original_currency', 'due_day', 'category',
             'frequency', 'anchor_date', 'average_from', 'average_of', 'debt',
-            'is_auto_debit', 'paid_by_card', 'is_active', 'ends_on', 'last_payment', 'notes',
+            'is_auto_debit', 'paid_by_card', 'is_active', 'ends_on', 'last_payment', 'expected_this_month', 'notes',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'average_of', 'created_at', 'updated_at']
@@ -147,6 +147,20 @@ class RecurringItemSerializer(serializers.ModelSerializer):
         from .services import recurring_end
         d = recurring_end(obj)
         return d.isoformat() if d else None
+
+    # This month's pay worked out from the hours, when the Planner runs on it (else None).
+    expected_this_month = serializers.SerializerMethodField()
+
+    def get_expected_this_month(self, obj):
+        if obj.category != "income" or obj.frequency not in ("weekly", "biweekly"):
+            return None
+        from django.utils import timezone
+        from .pay_hours import load, pays_in
+        hourly = load(obj.user, expected_only=True).get(obj.id)
+        if hourly is None:
+            return None
+        today = timezone.localdate()
+        return str(sum((a for _, a in pays_in(obj, today.year, today.month, hourly)), Decimal("0.00")))
 
     def validate(self, attrs):
         frequency = attrs.get("frequency", getattr(self.instance, "frequency", "monthly"))

@@ -18,6 +18,7 @@ urlpatterns = [
     path('statements/accounts/<int:pk>/merge/', account_views.AccountMergeView.as_view(), name='account-merge'),
     path('statements/transactions/',      account_views.AccountTransactionsView.as_view(), name='account-transactions'),
     path('statements/transactions/<int:pk>/', account_views.TransactionDetailView.as_view(), name='account-transaction'),
+    path('statements/income-review/',     account_views.IncomeReviewView.as_view(),        name='income-review'),
     path('statements/review/',            account_views.ReviewView.as_view(),              name='statement-review'),
     path('statements/rules/',             account_views.RuleListView.as_view(),            name='rule-list'),
     path('statements/rules/<int:pk>/',    account_views.RuleDetailView.as_view(),          name='rule-detail'),

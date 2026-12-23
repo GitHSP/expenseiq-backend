@@ -533,3 +533,4 @@ class HomeAccount(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.currency})"
+from .pay_hours import HourlyPay, PayWeek  # noqa: E402,F401

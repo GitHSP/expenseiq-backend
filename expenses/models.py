@@ -172,6 +172,7 @@ class StatementTransaction(models.Model):
         ('duplicate', 'Already recorded'),
         ('skipped',   'Not saved'),
         ('card',      'Card purchase (counted when the card is paid)'),
+        ('not_income', 'Not income (the user said so; never counted again on its own)'),
     ]
     user        = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='statement_transactions')
     statement   = models.ForeignKey(Statement, on_delete=models.CASCADE, related_name='transactions')

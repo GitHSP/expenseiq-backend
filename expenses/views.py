@@ -429,7 +429,9 @@ class StatementImportView(APIView):
                     old.pop((p["date"], p["amount"], p["description"].lower()))
                 keep.add(tx.id)
                 changes = {"account": account}
-                if obj is not None and not (tx.expense_id or tx.income_id):
+                if obj is not None and p["kind"] == "income" and tx.kind == "not_income":
+                    obj.delete()                 # the user said this deposit isn't income
+                elif obj is not None and not (tx.expense_id or tx.income_id):
                     changes.update(link, kind=p["kind"])
                 for field, value in changes.items():
                     setattr(tx, field, value)
@@ -491,7 +493,9 @@ class StatementImportView(APIView):
                 link = {"expense": obj} if p["kind"] == "expense" else {"income": obj} if p["kind"] == "income" else {}
                 earlier = existing.get((p["date"], p["amount"], p["description"].lower()))
                 if earlier is not None:
-                    if obj is not None and not (earlier.expense_id or earlier.income_id):
+                    if obj is not None and p["kind"] == "income" and earlier.kind == "not_income":
+                        obj.delete()             # the user said this deposit isn't income
+                    elif obj is not None and not (earlier.expense_id or earlier.income_id):
                         for field, value in link.items():
                             setattr(earlier, field, value)
                         earlier.kind = p["kind"]

@@ -113,7 +113,7 @@ def payments(user, end, today=None, projected=True, undated="first", away=True, 
                 "by_card": bool(rec is not None and rec.paid_by_card),
                 "auto": bool(f.get("is_auto_debit")),
                 "ticked": (y, m) == (today.year, today.month) and key in ticked,
-                "final": final,
+                "final": final, "pay_weeks": f.get("pay_weeks"),      # set when worked out from hours (pay_hours.py)
                 "original_amount": f.get("original_amount"), "original_currency": f.get("original_currency") or "",
             })
     out.sort(key=lambda e: (e["date"], e["amount"] < 0, e["label"]))

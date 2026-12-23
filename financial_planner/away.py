@@ -51,7 +51,20 @@ def apply(user, events, today, end, skip=None):
     unpaid = unpaid_default(user) is not False                   # unless told the time off is paid
     out = []
     for e in events:
-        if e["amount"] > 0 and (unpaid or WORK_INCOME.search(e["label"])):
+        if e["amount"] > 0 and e.get("pay_weeks"):
+            # Worked out from hours: a week whose hours were typed in already has the time
+            # off in it, except for a trip only being tried out (not booked yet).
+            cut = Decimal("0")
+            for w in e["pay_weeks"] if unpaid else ():
+                off = sum(max((min(w["end"], t[1]) - max(w["start"], t[0])).days + 1, 0)
+                          for t in (trips if w["hours"] is None else [t for t in trips if t in TRYING.get()]))
+                cut += w["amount"] * min(off, 7) / 7
+            if cut:
+                cut = min(cut.quantize(Decimal("0.01")), e["amount"])
+                e = {**e, "amount": e["amount"] - cut, "away_cut": cut}
+                if e["amount"] <= 0:
+                    continue
+        elif e["amount"] > 0 and (unpaid or WORK_INCOME.search(e["label"])):
             period = _period(e)
             first = e["date"] - timedelta(days=period - 1)
             off = sum(max((min(e["date"], back) - max(first, left)).days + 1, 0) for left, back, _ in trips)
