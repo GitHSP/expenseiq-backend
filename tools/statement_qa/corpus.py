@@ -354,6 +354,103 @@ def amex_pdf():
                      [(t.day, t.amount) for t in rows], _finish(c, buf))
 
 
+def amex_ca_pdf(plan_it=False):
+    """Amex Canada's own layout (from their public sample statement): account
+    number in groups of 4-6-5, opening and closing dates side by side, a
+    heading over two lines, sections with their own totals, a reference under
+    the payment, and (plan_it) instalment lists that only repeat other rows."""
+    c, buf = _new_canvas()
+    x = 40
+    _txt(c, x, 760, "americanexpress.ca"); _txt(c, 330, 760, "Amex Bank of Canada, P.O. Box 3204, Toronto ON", 7)
+    _txt(c, x, 740, "American Express Card", 13, bold=True)
+    for cx, a, b in ((x, "Prepared For", "ALEX SAMPLE"), (230, "Account Number", "XXXX XXXXX6 01234"),
+                     (380, "Opening Date", "Nov 22, 2026"), (480, "Closing Date", "Dec 21, 2026")):
+        _txt(c, cx, 720, a, 8, bold=True); _txt(c, cx, 708, b, 8)
+    _txt(c, x, 688, "ACCOUNT SUMMARY", 9, bold=True)
+    left = [("Previous Balance", "$695.51"), ("Less Payments", "$200.00"),
+            ("Less Other Credits" + (" (incl. $ moved to instl.)" if plan_it else ""), "$276.87" if plan_it else "$25.00"),
+            ("Plus Interest", "$8.77"), ("Plus Purchases", "$123.45"), ("Plus Fees", "$12.14" if plan_it else "$10.00"),
+            ("Plus Credit Advances", "$0.00")] + ([("Plus Monthly Installments (excl. fees)", "$83.96")] if plan_it else []) + [
+            ("Equals New Balance", "$446.96" if plan_it else "$612.73")]
+    right = [("Credit Limit", "$1,000.00"), ("Available Credit Limit", "$387.27"), ("Available Cash Limit", "$100.00")]
+    for i, (a, b) in enumerate(left):
+        _txt(c, x, 674 - 12 * i, a, 8); _txt(c, 290, 674 - 12 * i, b, 8, right=True)
+    for i, (a, b) in enumerate(right):
+        _txt(c, 320, 674 - 12 * i, a, 8); _txt(c, 560, 674 - 12 * i, b, 8, right=True)
+    y = 560
+    _txt(c, x, y, "Minimum Amount Due on Jan 11, 2027", 8, bold=True); _txt(c, 290, y, "$10.00", 8, right=True)
+    _txt(c, 320, y, "If each month you pay the Minimum Amount Due only", 7); _txt(c, 500, y, "5 Year(s) 11 Month(s)", 7)
+    _txt(c, x, y - 12, "Statement includes payments and charges received by Dec 21, 2026", 8)
+    y -= 30
+    if plan_it:
+        _txt(c, x, y, "PLAN IT INSTALLMENT PROGRAM SUMMARY", 9, bold=True)
+        for cx, t in ((x, "START DATE"), (230, "TOTAL FEE ($)"), (330, "BALANCE($)(*)"), (430, "PRINCIPAL($)"), (520, "AMOUNT($)")):
+            _txt(c, cx, y - 12, t, 7)
+        _txt(c, x, y - 24, "INSTALLMENT PLAN FOR $251.87", 8)
+        for cx, t in ((280, "251.87"), (380, "167.91"), (480, "83.96"), (560, "86.10")):
+            _txt(c, cx, y - 34, t, 8, right=True)
+        _txt(c, x, y - 44, "Dec 2 2026, 0.85% MTHLY. FEE, 3 MOS.", 8); _txt(c, 280, y - 44, "6.42", 8, right=True)
+        y -= 66
+
+    def header(y):
+        _txt(c, x, y, "Transaction", 8, bold=True); _txt(c, 105, y, "Posting", 8, bold=True)
+        _txt(c, x, y - 10, "Date", 8, bold=True); _txt(c, 105, y - 10, "Date", 8, bold=True)
+        _txt(c, 160, y - 10, "Details", 8, bold=True); _txt(c, 560, y - 10, "Amount ($)", 8, bold=True, right=True)
+        return y - 24
+
+    expected = []
+
+    def row(y, day, text, amount, counts=True, under=None):
+        d = f"{day:%b} {day.day}"
+        _txt(c, x, y, d); _txt(c, 105, y, d); _txt(c, 160, y, text); _txt(c, 560, y, amount, right=True)
+        if counts:
+            expected.append((day, -D(amount.replace(",", ""))))
+        if under:
+            _txt(c, 160, y - 11, under, 7)
+        return y - (24 if under else 13)
+
+    _txt(c, x, y, "Your Transactions", 11, bold=True)
+    y = header(y - 14)
+    _txt(c, x, y, "New Payments", 8, bold=True)
+    y = row(y - 13, date(2026, 12, 5), "PAYMENT RECEIVED - THANK YOU", "-200.00", under="Reference AT200360003000010031099")
+    _txt(c, x, y, "Total of Payment Activity", 8, bold=True); _txt(c, 560, y, "-200.00", 8, bold=True, right=True)
+    y -= 22
+    if plan_it:                                       # a list of the plans: the credit itself is further down
+        _txt(c, x, y, "New Plan It Installment Plans Created by ALEX SAMPLE", 8, bold=True)
+        y = row(y - 13, date(2026, 12, 2), "INSTALLMENT PLAN FOR $251.87", "251.87", counts=False, under="0.85% MTHLY. FEE, 3 MOS.")
+        _txt(c, x, y, "Total Amount Moved to Plan It Installment Program for ALEX SAMPLE", 8, bold=True)
+        _txt(c, 560, y, "251.87", 8, bold=True, right=True)
+        y -= 20
+        _txt(c, x, y, "Plan It Installment Program Monthly Fees", 8, bold=True)
+        y = row(y - 13, date(2026, 12, 21), "MONTHLY INSTALLMENT FEE", "2.14")
+        _txt(c, x, y, "Total of Plan It Installment Program Monthly Fees", 8, bold=True); _txt(c, 560, y, "2.14", 8, bold=True, right=True)
+        y -= 20
+        _txt(c, x, y, "Other Plan It Installment Program Transactions", 8, bold=True)
+        y = row(y - 13, date(2026, 12, 20), "TRANSFER OUT OF INSTALLMENT PROGRAM", "-50.00", counts=False)
+        _txt(c, x, y, "Total of Other Plan It Installment Program Transactions", 8, bold=True)
+        _txt(c, 560, y, "-50.00", 8, bold=True, right=True)
+        y -= 20
+    c.showPage()
+    _txt(c, x, 760, "Prepared For ALEX SAMPLE   Account Number XXXX XXXXX6 01234", 8)
+    y = header(735)
+    _txt(c, x, y, "New Transactions for ALEX SAMPLE", 8, bold=True)
+    y = row(y - 13, date(2026, 11, 30), "FABRIKAM GROCER TORONTO", "61.25")
+    y = row(y, date(2026, 12, 3), "CONTOSO RETURNS OTTAWA", "-25.00")
+    y = row(y, date(2026, 12, 14), "EXAMPLE.COM/BILL SAN FRANCISCO", "62.20", under="UNITED STATES DOLLAR 45.00 @ 1.38222")
+    _txt(c, x, y, "Total of New Transactions for", 8, bold=True); _txt(c, 560, y, "98.45", 8, bold=True, right=True)
+    _txt(c, x, y - 10, "ALEX SAMPLE", 8, bold=True)
+    y -= 26
+    _txt(c, x, y, "Other Account Transactions", 8, bold=True); y -= 13
+    if plan_it:
+        y = row(y, date(2026, 12, 2), "INSTALLMENT PLAN FOR $251.87", "-251.87")
+    y = row(y, date(2026, 12, 15), "MEMBERSHIP FEE INSTALLMENT", "10.00")
+    y = row(y, date(2026, 12, 21), "INTEREST", "8.77")
+    _txt(c, x, y, "Total of Other Account Transactions", 8, bold=True)
+    _txt(c, 560, y, "-233.10" if plan_it else "18.77", 8, bold=True, right=True)
+    return Statement("amex_canada_plan_it.pdf" if plan_it else "amex_canada.pdf", "pdf", "Amex",
+                     "Amex Canada layout" + (" with Plan It instalment lists" if plan_it else ""), expected, _finish(c, buf))
+
+
 # ─────────────────────────────────────────────
 # CSV exports
 # ─────────────────────────────────────────────
@@ -674,5 +771,5 @@ def mbna_2026_pdf():
 
 def build():
     return [rbc_chequing_pdf(), td_chequing_pdf(), simplii_chequing_pdf(),
-            cibc_visa_pdf(), scotia_visa_pdf(), mbna_pdf(), amex_pdf(),
+            cibc_visa_pdf(), scotia_visa_pdf(), mbna_pdf(), amex_pdf(), amex_ca_pdf(), amex_ca_pdf(plan_it=True),
             cibc_visa_2026_pdf(), scotia_value_visa_pdf(), rbc_card_pdf(), mbna_2026_pdf()] + csv_statements()

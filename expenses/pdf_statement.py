@@ -49,6 +49,23 @@ FULL_DATE_RES = [
     ("num", re.compile(r"\b(\d{1,2})/(\d{1,2})/(20\d\d)\b")),                               # 10/14/2026
 ]
 
+# Amex: "Opening Date Closing Date", then both dates side by side below.
+_D = rf"{MONTH_RE}\s*(\d{{1,2}}),?\s*(20\d\d)"
+OPEN_CLOSE_RE = re.compile(rf"opening\s?date.{{0,160}}?{_D}\s*(?:closing\s?date)?\s*{_D}", re.IGNORECASE)
+
+
+def open_close_dates(text):
+    """(opening, closing) dates printed side by side, or None."""
+    m = OPEN_CLOSE_RE.search(text)
+    if not m:
+        return None
+    try:
+        start, end = (date(int(y), MONTHS[mon[:3].lower()], int(d)) for mon, d, y in (m.groups()[:3], m.groups()[3:]))
+    except (ValueError, KeyError):
+        return None
+    return (start, end) if start <= end else None
+
+
 AMOUNT_RE = re.compile(
     # Optional trailing footnote stars: CIBC prints "INTEREST REVERSAL -0.27***".
     r"^\(?-?\$?\d{1,3}(?:,\d{3})*\.\d{2}\)?(?:CR|DR|OD|-)?\**$|^\(?-?\$?\d+\.\d{2}\)?(?:CR|DR|OD|-)?\**$",
@@ -109,6 +126,7 @@ PHRASE_GAP = 6           # header words closer than this form one phrase
 # Notes printed under a transaction that aren't part of its name.
 NOTE_LINE_RE = re.compile(
     r"foreign currency|exchange rate|@\s*\d+\.\d+|conversion|"
+    r"^reference\s?(?:number|no\.?|#)?:?\s?[a-z]*\d{6,}|\bmthly\.? fee|"      # Amex, under a payment / an instalment plan
     r"continued (on|from) (the )?(next|previous|last) page|\(continued\)",      # CIBC page breaks
     re.IGNORECASE,
 )
@@ -118,6 +136,12 @@ NOTE_LINE_RE = re.compile(
 # adjustments"): never part of the transaction above it.
 _SECTION_WORD = r"(?:new\s+)?(?:payments?|purchases?|interest|credits?|adjustments?|fees?|cash\s+advances?|charges?|transactions?|other)"
 SECTION_LINE_RE = re.compile(rf"\s*{_SECTION_WORD}(?:\s*(?:&|and|,|/)\s*{_SECTION_WORD})*\s*", re.IGNORECASE)
+
+# Amex "Plan It": lists that repeat what other rows already say (the plans created,
+# and moves inside the instalment program). They aren't charges to the card.
+REPEAT_SECTION_RE = re.compile(r"^(new plan it installment plans|other plan it installment program transactions)", re.IGNORECASE)
+REPEAT_END_RE = re.compile(r"^(total\b|new transactions|other account transactions|plan it installment program monthly)", re.IGNORECASE)
+PLAN_HEADER_RE = re.compile(r"principal\s?\(\$\)|installment", re.IGNORECASE)
 
 CREDIT_SECTION_RE = re.compile(r"payments|credits|refunds", re.IGNORECASE)
 DEBIT_SECTION_RE = re.compile(r"charges|purchases|debits", re.IGNORECASE)
@@ -282,7 +306,7 @@ class Table:
         kinds = [c["kind"] for c in columns]
         if not any(k in kinds for k in ("out", "in", "amount")):
             return None
-        if "date" not in kinds:
+        if "date" not in kinds or PLAN_HEADER_RE.search(" ".join(w["text"] for w in line)):
             return None
         money_right = max(c["x1"] for c in columns if c["kind"] in MONEY_KINDS) + 12
         if SLIP_HEADER_RE.search(" ".join(w["text"] for w in line if w["x0"] <= money_right)):
@@ -393,7 +417,8 @@ def parse_pdf(raw, details=None):
     all_text = " ".join(w["text"] for page in pages for w in page)
     if not all_text.strip():
         raise PdfStatementError("This PDF has no readable text (it's probably a scanned image). Please download a CSV instead.")
-    end = _statement_end(all_text)
+    dates = open_close_dates(all_text)
+    end = dates[1] if dates else _statement_end(all_text)
     if details is not None:
         details["text"] = " ".join(w["text"] for page in pages[:3] for w in page)
         details["end"] = end
@@ -465,6 +490,7 @@ def _parse_tables(lines, end):
     prev_balance = None
     last_date = None
     pending = None          # a dated line whose amount is on the next line
+    repeating = False       # inside a list that repeats other rows (Amex Plan It)
 
     for i, line in enumerate(lines):
         section_title = " | ".join(recent_titles[-2:])
@@ -478,6 +504,9 @@ def _parse_tables(lines, end):
             continue
 
         text = " ".join(w["text"] for w in line)
+        repeating = bool(REPEAT_SECTION_RE.match(text)) or (repeating and not REPEAT_END_RE.match(text))
+        if repeating:
+            continue
         if not in_table and table is not None and _looks_like_row(table, line, end):
             in_table = True
         if not in_table or table is None:

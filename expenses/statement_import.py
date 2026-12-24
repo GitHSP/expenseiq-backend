@@ -314,7 +314,7 @@ def parse_statement(filename, raw):
 
 TRANSFER_PATTERNS = re.compile(
     r"payment.{0,10}thank you|paiement.{0,10}merci|payment received|"
-    r"^tfr\b|(?<!e-)(?<!e)\btransfer (to|from)\b|online transfer|internet transfer|"
+    r"^installment plan for|^tfr\b|(?<!e-)(?<!e)\btransfer (to|from)\b|online transfer|internet transfer|"
     r"credit card payment|mb-credit card|"
     r"(payment|pmt|pymt).{0,20}(visa|mastercard|mbna|amex)|"
     r"(visa|mastercard|mbna|amex).{0,20}(payment|pmt|pymt)",

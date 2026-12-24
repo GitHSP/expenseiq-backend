@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from statistics import median
 
-from .pdf_statement import MONTHS
+from .pdf_statement import MONTHS, open_close_dates
 
 # ─────────────────────────────────────────────
 # Which account is this statement for?
@@ -58,6 +58,7 @@ NETWORKS = [("Visa", r"\bvisa\b"), ("Mastercard", r"master ?card"), ("Amex", r"a
 
 LAST4_PATTERNS = [
     re.compile(r"(?:\b\d{4}[ -]?)?(?:[X*•.]{2,}[ -]?){1,3}(\d{4})\b", re.I),             # 4500 XXXX XXXX 1234, ****1234
+    re.compile(r"\b(?:3[47][\dX*]{2}|[X*]{4})[ -]?[\dX*]{5,6}[ -]?\d?(\d{4})\b", re.I),       # Amex: XXXX XXXXX6 01234
     re.compile(r"card (?:number|no\.?|ending(?: in)?)\s*[:#]?\s*[\dX* -]*?(\d{4})\b", re.I),
     re.compile(r"account (?:number|no\.?|#)\s*[:#]?\s*([\d][\d -]{3,22}\d)", re.I),
     re.compile(r"<ACCTID>\s*([\w-]{4,})", re.I),
@@ -142,6 +143,11 @@ def match_existing_account(accounts, guess):
         same = [a for a in accounts if a.institution == guess["institution"] and a.kind == guess["kind"]]
         if len(same) == 1:
             return same[0]
+    # The other way round: that bank's only card was added before its number was known.
+    if guess["last4"] and guess["institution"]:
+        same = [a for a in accounts if a.institution == guess["institution"] and a.kind == guess["kind"]]
+        if len(same) == 1 and not same[0].last4:
+            return same[0]
     return None
 
 
@@ -171,7 +177,7 @@ def statement_period(info, rows):
     dates = [r["date"] for r in rows]
     first, last = min(dates), max(dates)
     header = info.get("header_text") or ""
-    candidates = []
+    candidates = [d for d in [open_close_dates(header)] if d]
     def add(make):
         try:
             start, end = make()
@@ -425,11 +431,15 @@ CLOSING_RES = [re.compile(p + _AMT, re.I) for p in (
 )]
 MINIMUM_RES = [re.compile(p + _AMT, re.I) for p in (
     r"total\s?minimum\s?payment[^$]{0,40}?",                    # CIBC "Total Minimum Payment due by Oct 13, 2026 = $"
+    r"minimum\s?amount\s?due\s?(?:on|by)\s?[a-z]{3,9}\.?\s?\d{1,2},?\s?20\d\d[^$\d]{0,5}",      # Amex
     r"minimum\s?(?:amount\s?)?(?:payment|due)\d?[^$\d]{0,25}",   # "Minimum Payment2 $66.61" (footnote 2)
 )]
+# Amex Plan It: this month's instalments join the balance without a row of their own.
+INSTALMENTS_RE = re.compile(r"plus\s?monthly\s?installments[^$\d]{0,20}" + _AMT, re.I)
 LIMIT_RE = re.compile(r"(?<!over )(?<!your )credit\s?limit[^$\d]{0,10}" + _AMT, re.I)   # not "amount over (your) credit limit $..."
 DUE_RES = [re.compile(p + rf"{_MON}\s?(\d{{1,2}}),?\s?(20\d\d)", re.I) for p in (
     r"payment\s?due\s?date:?\s*", r"minimum\s?payment\s?due\s?by\s*", r"pay\s?this\s?amount\s?by\s*",
+    r"minimum\s?amount\s?due\s?(?:on|by)\s*", r"please\s?pay\s?by\s*",
 )]
 
 
@@ -458,6 +468,8 @@ def statement_summary(info, rows, kind):
     net = sum((r["amount"] for r in rows), Decimal("0"))       # + = money in to the holder
     if previous is not None and new is not None:
         expected = previous - net if kind == "credit_card" else previous + net
+        if kind == "credit_card":
+            expected += first([INSTALMENTS_RE]) or 0
         if expected != new:
             previous = None            # mismatched: keep only the printed closing balance
     if kind != "credit_card":

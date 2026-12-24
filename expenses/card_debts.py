@@ -115,6 +115,8 @@ def _card_words(account):
     inst = (account.institution or "").upper()
     if inst and inst not in ("CIBC", "TD", "RBC", "BMO"):        # big banks' names appear on other payments too
         words.append(inst)                                       # "MBNA", "SCOTIABANK"
+    if inst == "AMERICAN EXPRESS":
+        words.append("AMEX")                                     # how a bank prints the payment
     if inst == "SCOTIABANK":
         words.append("SCOTIA")
     return words
