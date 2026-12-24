@@ -119,6 +119,8 @@ def pay_periods(events, opening, window_start, window_end):
     periods, cur = [], None
     main = main_pay_source(events)
     is_pay = lambda e: e["amount"] > 0 and e["source"] == main
+    # The main pay first on its day, so other pay landing with it belongs to the same stretch.
+    events = sorted(events, key=lambda e: (e["date"], e["amount"] < 0, not is_pay(e)))
 
     def open_period(when, pay, label, before):
         return {"date": when, "pay": pay, "label": label, "before": before, "after": before + pay,

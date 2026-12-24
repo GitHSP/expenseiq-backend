@@ -30,17 +30,27 @@ def _pct(balance, limit):
     return round(float(balance / limit * 100), 1) if limit else None
 
 
-def build_upcoming(user, today):
+def checklist_items(user, today):
+    """This month's checklist by the schedule's keys, so a payment can be ticked where it's shown."""
     from .models import ChecklistItem
+    return {_generated_key(i): i for i in ChecklistItem.objects.filter(
+        monthly_plan__user=user, monthly_plan__year=today.year, monthly_plan__month=today.month)
+        .select_related("recurring_item", "linked_debt")}
+
+
+def item_json(it):
+    return {"id": it.id, "label": it.label, "category": it.category, "amount": _money(it.amount or 0),
+            "is_completed": it.is_completed, "due_day": it.due_day, "linked_debt": it.linked_debt_id}
+
+
+def build_upcoming(user, today):
     end = max(date(today.year, today.month, monthrange(today.year, today.month)[1]), today + timedelta(days=MIN_DAYS))
     cf = build_cashflow(user, today=today, end=end)
     rows = payments(user, end, today, undated=UNDATED)
     main = main_pay_source(rows)
     payday = next_payday(user, today)
 
-    items = {_generated_key(i): i for i in ChecklistItem.objects.filter(
-        monthly_plan__user=user, monthly_plan__year=today.year, monthly_plan__month=today.month)
-        .select_related("recurring_item", "linked_debt")}
+    items = checklist_items(user, today)
 
     running = Decimal(cf["start_balance"])
     lowest, lowest_date = running, today
@@ -67,9 +77,7 @@ def build_upcoming(user, today):
         }
         it = items.get(e["key"]) if row["this_month"] else None
         if it is not None:
-            row["item"] = {"id": it.id, "label": it.label, "category": it.category, "amount": _money(it.amount or 0),
-                           "is_completed": it.is_completed, "due_day": it.due_day,
-                           "linked_debt": it.linked_debt_id}
+            row["item"] = item_json(it)
         d = e["debt"]
         if d is not None and d.debt_type == "credit_card" and not e["income"]:
             before = card_bal.get(d.id, d.current_balance)

@@ -924,6 +924,17 @@ class UpcomingView(APIView):
         return Response(build_upcoming(request.user, local_now(request.user).date()))
 
 
+class PaydayPlanView(APIView):
+    """GET: what the coming paycheque (or the money until the next one) is for: bills,
+    savings, what to hold for later, and what's safe to spend."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .day_views import local_now
+        from .payday_plan import payday_plan
+        return Response(payday_plan(request.user, local_now(request.user).date()))
+
+
 class TodayMoneyView(APIView):
     """GET: the Dashboard's "Today" block: safe to spend now, the next payday, the
     first day the bank goes below zero (if it does), and how full each card is."""
