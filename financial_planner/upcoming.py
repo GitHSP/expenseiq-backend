@@ -13,7 +13,7 @@ from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 
-from .cashflow import UNDATED, build_cashflow
+from .cashflow import UNDATED, build_cashflow, typed_today
 from .paydates import next_payday
 from .schedule import main_pay_source, payments
 from .services import _generated_key
@@ -44,10 +44,11 @@ def build_upcoming(user, today):
 
     running = Decimal(cf["start_balance"])
     lowest, lowest_date = running, today
+    pay_in = typed_today(cf["typed"], today)      # today's pay is in the balance already
     card_bal = {}
     out = []
     for e in rows:
-        moves = not e["by_card"] and not e["ticked"]
+        moves = not e["by_card"] and not e["ticked"] and not (pay_in and e["income"] and e["date"] == today)
         if moves:
             running += e["amount"]
             if (payday is None or e["date"] < payday) and running < lowest:

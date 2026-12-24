@@ -65,6 +65,20 @@ class ExpectedIncomeTests(TestCase):
                                             description="ACME", amount=D("1500"), kind="income")
         self.assertEqual([i["date"] for i in self.get()["items"]], ["2026-12-25"])
 
+    def test_other_accounts_statements_dont_hide_a_paycheque(self):
+        def account(name, kind, start, end, title, amount, times=1):
+            acc = Account.objects.create(user=self.user, name=name, kind=kind)
+            st = Statement.objects.create(user=self.user, account=acc, filename=f"{name}.pdf", period_start=start, period_end=end)
+            for _ in range(times):
+                StatementTransaction.objects.create(user=self.user, account=acc, statement=st, date=start, title=title,
+                                                    description=title, amount=D(amount), kind="income")
+        RecurringItem.objects.create(user=self.user, label="Tips", amount=D("150"), category="income", frequency="weekly",
+                                     anchor_date=date(2026, 12, 9))
+        account("Chequing", "chequing", date(2026, 11, 1), date(2026, 11, 30), "ACME", "1500", 3)
+        account("Savings", "savings", date(2026, 11, 16), date(2026, 12, 15), "INTEREST", "1")
+        account("Card", "credit_card", date(2026, 11, 16), date(2026, 12, 15), "CASHBACK", "5", 5)
+        self.assertEqual([i["date"][-2:] for i in self.get()["items"]], ["02", "09", "11", "16", "23", "25", "30"])
+
     def test_monthly_income_ended_income_and_bad_month(self):
         RecurringItem.objects.create(user=self.user, label="Side job", amount=D("200"), category="income", due_day=31)
         self.assertEqual(self.get("2027-02")["items"][-1]["date"], "2027-02-28")

@@ -188,15 +188,29 @@ def still_expected(user, year, month, today):
     usual pay. Left out once it's in the income list, or once the statement for that day is
     uploaded (the statement says what really came)."""
     from calendar import monthrange
+    from collections import defaultdict
+    from django.db.models import Count, Q
     from expenses.models import Income, Statement, StatementTransaction
     from .models import RecurringItem
     first, last = date(year, month, 1), date(year, month, monthrange(year, month)[1])
     hourly = load(user)
     incomes = list(Income.objects.filter(user=user, date__gte=first - timedelta(days=NEAR),
                                          date__lte=last + timedelta(days=NEAR)))
-    pay_accounts = StatementTransaction.objects.filter(user=user, kind="income").values("account")
-    covered = list(Statement.objects.filter(user=user, account__in=pay_accounts, period_start__lte=last, period_end__gte=first)
-                   .values_list("period_start", "period_end"))
+    # Only the account a pay lands in can say it didn't come: where its name was seen before,
+    # else the one most income goes to. (A card's or savings statement says nothing about it.)
+    seen = StatementTransaction.objects.filter(user=user, amount__gt=0).exclude(account__kind="credit_card")
+    main = seen.filter(kind="income").values("account").annotate(n=Count("id")).order_by("-n", "account").first()
+    periods = defaultdict(list)
+    for acc, a, b in Statement.objects.filter(user=user, period_start__lte=last, period_end__gte=first).values_list(
+            "account", "period_start", "period_end"):
+        periods[acc].append((a, b))
+
+    def covered(words, day):
+        accounts = set(seen.filter(Q(description__icontains=words) | Q(title__icontains=words))
+                       .values_list("account", flat=True)) if words else set()
+        accounts = accounts or ({main["account"]} if main else set())
+        return any(a <= day <= b for acc in accounts for a, b in periods.get(acc, []))
+
     rows = []
     for rec in RecurringItem.objects.filter(user=user, is_active=True, category="income").prefetch_related("investments"):
         if rec.frequency in WEEKS:
@@ -216,7 +230,7 @@ def still_expected(user, year, month, today):
         if got:
             taken.add(got.id)
             continue
-        if amount <= 0 or any(a <= (d or last) <= b for a, b in covered):
+        if amount <= 0 or covered(words, d or last):
             continue
         hours = [w["hours"] for w in p["weeks"] if w["hours"] is not None] if p else []
         out.append({"label": rec.label, "date": d.isoformat() if d else None, "amount": str(amount),

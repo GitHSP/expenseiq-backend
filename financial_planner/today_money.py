@@ -13,12 +13,12 @@ def _money(v):
 
 
 def today_money(user, today):
-    from .cashflow import build_cashflow
+    from .cashflow import build_cashflow, safe_now
     from .usage_plan import card_status
 
     cf = build_cashflow(user, today=today, days=60)
     periods = cf["periods"]
-    now = periods[0] if periods else None
+    safe = safe_now(cf)
     payday = next((p["date"] for p in periods if p["label"] is not None and p["date"] > today.isoformat()), None)
     short = cf["first_short"]
 
@@ -37,7 +37,7 @@ def today_money(user, today):
         "today": today.isoformat(),
         "bank_now": _money(cf["start_balance"]),
         "balance_source": cf["balance_source"],
-        "safe_to_spend": _money(now["safe"]) if now else None,
+        "safe_to_spend": _money(safe) if safe is not None else None,
         "next_payday": payday,
         "below_zero": ({"date": short["date"], "label": short["label"], "balance": _money(short["balance"])}
                        if short else None),

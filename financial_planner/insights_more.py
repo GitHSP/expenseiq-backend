@@ -67,14 +67,15 @@ def _start_balance(user, today):
 
 def forecast(user, today, days=30):
     from .schedule import payments
-    from .cashflow import UNDATED
+    from .cashflow import UNDATED, opening_balance, typed_today
+    pay_in = typed_today(opening_balance(user, today)[2], today)      # today's pay is in the balance already
     start, overdraft, source = _start_balance(user, today)
     end = today + timedelta(days=days)
     events, undated = [], set()
     # From the shared schedule, the same payments as Cash flow (card plan payments
     # included): not what's ticked (paid), not bills on a card; no due day = the cautious guess.
     for e in payments(user, end, today, undated=UNDATED):
-        if e["ticked"] or e["by_card"]:
+        if e["ticked"] or e["by_card"] or (pay_in and e["income"] and e["date"] == today):
             continue
         if e["no_due_day"]:
             undated.add(e["label"])

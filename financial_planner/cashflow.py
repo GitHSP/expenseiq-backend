@@ -5,7 +5,7 @@ Bills on a card don't leave the bank, so they're left out; a shared bill counts
 at the amount in Recurring (the user's share), since roommates pay back the rest.
 """
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from django.utils import timezone
@@ -31,8 +31,9 @@ def _start_balance(user):
 
 
 def _pay_since(user, after, today):
-    """The Planner's expected income due after `after` up to today: pay lands by
-    itself (income isn't ticked in the Planner), so it counts as received."""
+    """The Planner's expected income due after `after` and before today: pay lands by
+    itself (income isn't ticked in the Planner), so it counts as received. Today's
+    is left out: the schedule every forecast adds to this balance starts with today."""
     out = []
     for y, m in _months(after, today):
         desired, _ = _desired_items(user, y, m)
@@ -41,7 +42,7 @@ def _pay_since(user, after, today):
             if f["category"] != "income" or not f["due_day"]:
                 continue
             when = date(y, m, min(f["due_day"], last))
-            if after < when <= today:
+            if after < when < today:
                 out.append({"label": f["label"], "date": when.isoformat(), "amount": f["amount"]})
     return out
 
@@ -76,6 +77,26 @@ def opening_balance(user, today, balance=None):
     if typed:
         return typed["balance"], "typed", typed, statement_balance, as_of
     return statement_balance or Decimal("0.00"), "statement", None, statement_balance, as_of
+
+
+def typed_today(typed, today):
+    """Was the bank balance typed in today? Then today's pay is in it already."""
+    if not typed:
+        return False
+    when = typed["updated_at"]
+    when = datetime.fromisoformat(when) if isinstance(when, str) else when
+    return timezone.localtime(when).date() == today
+
+
+def safe_now(cf):
+    """Safe to spend from today until the next paycheque. With nothing due before that
+    pay, the first stretch isn't listed: it's never more than what's in the bank."""
+    if not cf["periods"]:
+        return None
+    p = cf["periods"][0]
+    if not p["first"] and p["date"] > cf["from"]:
+        return max(min(Decimal(p["safe"]), Decimal(cf["opening_balance"]) - Decimal(cf["keep"])), Decimal("0.00"))
+    return p["safe"]
 
 
 UNDATED = "careful"       # an unpaid payment with no due day leaves today; pay with none lands on the month's last day
@@ -205,6 +226,8 @@ def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None
     horizon = max(end, today + timedelta(days=SAFE_AHEAD_DAYS))
     events = [{k: e[k] for k in ("final", "date", "label", "category", "amount", "estimate", "no_due_day", "source")}
               for e in payments(user, horizon, today, undated=UNDATED) if not e["by_card"] and not e["ticked"]]
+    if typed_today(typed, today):
+        events = [e for e in events if not (e["date"] == today and e["amount"] > 0)]
     events, applied = what_if_events(events, what_if)
 
     # Run from today; the chosen stretch starts at window_start.

@@ -92,7 +92,7 @@ def _periods(today):
 
 def build(user, today=None):
     from django.utils import timezone
-    from .cashflow import UNDATED, opening_balance
+    from .cashflow import UNDATED, opening_balance, typed_today
     from .fx import current_rates
     from .models import Debt, HomeAccount, Investment
     from .schedule import payments
@@ -131,7 +131,9 @@ def build(user, today=None):
     fixed_cad = _m(Decimal(home.monthly_transfer) / rate) if fixed and rate else D0
 
     # Canada: run the balance through every payment (as Cash flow does), month by month.
-    balance = opening_balance(user, today)[0]
+    balance, _source, typed, *_ = opening_balance(user, today)
+    if typed_today(typed, today):                          # today's pay is in the balance already
+        events = [e for e in events if not (e["income"] and e["date"] == today)]
     by_month = {}
     for e in events:
         k = (e["date"].year, e["date"].month)
