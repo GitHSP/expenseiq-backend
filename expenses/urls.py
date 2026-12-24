@@ -22,6 +22,7 @@ urlpatterns = [
     path('statements/review/',            account_views.ReviewView.as_view(),              name='statement-review'),
     path('statements/rules/',             account_views.RuleListView.as_view(),            name='rule-list'),
     path('statements/rules/<int:pk>/',    account_views.RuleDetailView.as_view(),          name='rule-detail'),
+    path('statements/year/',              account_views.YearView.as_view(),                name='statement-year'),
     path('statements/breakdown/',         account_views.StatementBreakdownView.as_view(),  name='statement-breakdown'),
     path('statements/cards/',             account_views.CardAnalysisView.as_view(),        name='card-analysis'),
     path('statements/summary/',           account_views.MonthlySummaryView.as_view(),      name='monthly-summary'),

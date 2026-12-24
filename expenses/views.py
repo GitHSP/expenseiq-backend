@@ -12,7 +12,7 @@ from rest_framework.response    import Response
 from rest_framework.views       import APIView
 
 from .models      import Account, Expense, Income, Statement, StatementTransaction
-from .accounts    import guess_account, match_existing_account, statement_period, statement_summary
+from .accounts    import TYPED_ACCOUNT, guess_account, match_existing_account, statement_period, statement_summary
 from .card_debts  import sync_debt
 from .rules       import apply_to_preview
 from .serializers import ExpenseSerializer, IncomeSerializer
@@ -196,6 +196,9 @@ class StatementPreviewView(APIView):
         for f in files:
             guess = guess_account(f["filename"], f["info"], f["rows"])
             existing = match_existing_account(accounts, guess)
+            if existing and existing.name == TYPED_ACCOUNT and not existing.institution:
+                # Not saved here: another bank's file in the same upload isn't this account too.
+                existing.institution, existing.last4 = guess["institution"], guess["last4"]
             start, end = statement_period(f["info"], f["rows"])
             summary = statement_summary(f["info"], f["rows"], guess["kind"])
             before = uploaded.get(f["hash"])
@@ -354,7 +357,8 @@ class StatementImportView(APIView):
             if acct.get("id") is not None:
                 if acct.get("id") not in accounts:
                     raise ValueError(f"Choose an account for {filename}.")
-                account = {"id": acct["id"]}
+                account = {"id": acct["id"], "institution": str(acct.get("institution") or "")[:50],
+                           "last4": re.sub(r"\D", "", str(acct.get("last4") or ""))[-4:]}
                 on_card = accounts[acct["id"]].kind == "credit_card"
             else:
                 name = str(acct.get("name") or "").strip()[:100]
@@ -463,6 +467,10 @@ class StatementImportView(APIView):
             spec = plan["account"]
             if "id" in spec:
                 account = Account.objects.get(id=spec["id"], user=user)
+                if account.name == TYPED_ACCOUNT and not account.institution and spec["institution"]:
+                    # Made by typing in a balance: now we know which bank it is.
+                    account.institution, account.last4 = spec["institution"], spec["last4"]
+                    account.save(update_fields=["institution", "last4"])
             else:
                 account, _ = Account.objects.get_or_create(
                     user=user, name=spec["name"],

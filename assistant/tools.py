@@ -1918,6 +1918,12 @@ def get_month_breakdown(user, month=None, **kwargs):
                     "(get_card_spending breaks the purchases down)."}
 
 
+def get_year_summary(user, year=None, **kwargs):
+    """Analytics → Year: one year's income and expenses."""
+    from expenses.year_summary import year_summary
+    return {"ok": True, **year_summary(user, year)}
+
+
 def get_card_spending(user, months=6, **kwargs):
     from expenses.card_spending import analysis
     try:
@@ -2060,7 +2066,7 @@ def get_net_worth(user, **kwargs):
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
     "get_daily_brief": get_daily_brief, "get_whole_picture": get_whole_picture, "get_encouragement": get_encouragement,
-    "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "get_extra_paid": get_extra_paid, "add_extra_payment": add_extra_payment, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
+    "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "get_year_summary": get_year_summary, "get_extra_paid": get_extra_paid, "add_extra_payment": add_extra_payment, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
     "get_exchange_rates": get_exchange_rates,
     "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
@@ -2940,6 +2946,18 @@ TOOL_SCHEMAS = [
         ),
         "input_schema": {"type": "object", "properties": {
             "month": {"type": "string", "description": "YYYY-MM. Default: the newest month with statements."},
+        }},
+    },
+    {
+        "name": "get_year_summary",
+        "description": (
+            "One year from the uploaded statements (source typed: from entries typed in, none uploaded), as on Analytics → Year: total income, expenses, what was kept, the "
+            "monthly average, each month, expenses by category, and the change from the year before. Use for 'how was "
+            "2026', 'how much did I earn or spend this year'. Say which months have missing or incomplete statements "
+            "(status none or part): they make the totals too low. compare covers only the months complete in both years."
+        ),
+        "input_schema": {"type": "object", "properties": {
+            "year": {"type": "integer", "description": "e.g. 2026. Default: this year."},
         }},
     },
     {

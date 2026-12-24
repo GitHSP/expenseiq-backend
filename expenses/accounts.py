@@ -129,6 +129,9 @@ def guess_account(filename, info, rows=()):
     return {"institution": institution, "kind": kind, "last4": last4, "name": name[:100]}
 
 
+TYPED_ACCOUNT = "My bank account"        # made by typing in a balance, before any statement
+
+
 def match_existing_account(accounts, guess):
     """The user's existing account this guess refers to, if any."""
     for a in accounts:
@@ -148,6 +151,11 @@ def match_existing_account(accounts, guess):
         same = [a for a in accounts if a.institution == guess["institution"] and a.kind == guess["kind"]]
         if len(same) == 1 and not same[0].last4:
             return same[0]
+    # Their only bank account was made by typing in a balance: this statement is that account's.
+    if guess["kind"] == "chequing":
+        banks = [a for a in accounts if a.kind in ("chequing", "savings")]
+        if len(banks) == 1 and banks[0].name == TYPED_ACCOUNT and not banks[0].institution and not banks[0].last4:
+            return banks[0]
     return None
 
 

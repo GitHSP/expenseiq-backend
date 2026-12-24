@@ -27,7 +27,7 @@ def _m(v):
 
 def payday_plan(user, today):
     from .models import Investment
-    from .upcoming import checklist_items, item_json
+    from .upcoming import bank_choices, checklist_items, item_json
     end = today + timedelta(days=LOOK)
     cf = build_cashflow(user, today=today, end=end)
     rows = payments(user, end, today, undated=UNDATED)
@@ -84,6 +84,7 @@ def payday_plan(user, today):
     late = [i for i in items.values() if not i.is_completed and i.category != "income" and i.amount
             and i.due_day and i.due_day < today.day]
     return {
+        **bank_choices(user),
         "today": today.isoformat(), "coming": coming, "payday": start.isoformat() if coming or start in days else None,
         "from": start.isoformat(), "until": until.isoformat(), "days": n,
         "balance_source": cf["balance_source"] if cf["typed"] or cf["statement_date"] else "none",

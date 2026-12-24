@@ -17,7 +17,7 @@ from rest_framework.views import APIView
 
 from activity.context import activity_context, log_activity
 
-from .accounts import coverage, find_recurring, missing_periods
+from .accounts import TYPED_ACCOUNT, coverage, find_recurring, missing_periods
 from .card_debts import card_history, payments_since, sync_debt
 from .models import Account, Expense, Income, Statement, StatementTransaction
 from .statement_import import EXPENSE_RULES, _match
@@ -199,6 +199,21 @@ class AvailableView(APIView):
     def get(self, request):
         return Response(available_for(request.user))
 
+    def post(self, request):
+        """{balance}: the first balance of someone with no bank account here yet. It makes
+        one, which their first chequing statement then takes over (match_existing_account)."""
+        if Account.objects.filter(user=request.user, closed=False, kind__in=("chequing", "savings")).exists():
+            return Response({"error": "Pick the bank account this balance is for."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            balance = _amount(request.data.get("balance"), "Balance", allow_negative=True)
+        except ValueError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        account, _ = Account.objects.get_or_create(user=request.user, name=TYPED_ACCOUNT, defaults={"kind": "chequing"})
+        account.kind, account.closed = "chequing", False
+        account.current_balance, account.balance_updated_at = balance, timezone.now()
+        account.save()
+        return Response(available_for(request.user), status=status.HTTP_201_CREATED)
+
 
 def available_for(user):
     """Bank accounts with balance, overdraft and available, plus the totals (also used by Aurora)."""
@@ -248,77 +263,98 @@ class MonthlySummaryView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        from .income_policy import counts_as_income, deposit_class, income_words
-        from .income_policy import is_charge
-        from .models import MerchantRule
-        from .rules import bill_share, is_shared, shared_matchers, shared_name, shares_set
-        from .statements_only import is_on
-        words = income_words(request.user)
-        saved_only = is_on(request.user)
-        bill_rules = list(MerchantRule.objects.filter(user=request.user, treat_as="bill"))
-        at_share = shares_set(request.user)
-        shared = shared_matchers(request.user)
-        bills = shared_matchers(request.user, "bill")
-        months = {}
-        rows = (StatementTransaction.objects.filter(user=request.user)
-                .values_list("id", "date", "amount", "account__kind", "kind", "title", "description",
-                             "not_for_bills", "bills_month"))
-        transfers = {}                           # roommate -> their transfers, to sort by hand
+        return Response(monthly_summary(request.user))
 
-        def month_of(key):
-            return months.setdefault(key, {"income": Decimal("0"), "expenses": Decimal("0"), "shared": Decimal("0"),
-                                           "by": {}, "bills": {}, "mine": {}})
 
-        for row_id, d, amount, acct_kind, kind, title, desc, not_for_bills, bills_month in rows:
-            m = month_of(f"{d.year}-{d.month:02d}")
-            text = f"{title} {desc}"
-            if kind != "transfer" and is_charge(text) and not (amount > 0 and is_shared(text, shared)):
-                continue                         # interest and fees aren't expenses
-            share = None
-            if amount < 0 and kind != "transfer" and bills and is_shared(text, bills):
-                bill = shared_name(text, bills)          # rent, utilities... paid in full
-                m["bills"][bill] = m["bills"].get(bill, Decimal("0")) - amount
-                share = bill_share(bill_rules, text, -amount)
-                m["mine"][bill] = m["mine"].get(bill, Decimal("0")) + (share if share is not None else -amount)
-            if amount > 0 and acct_kind != "credit_card" and shared and is_shared(f"{title} {desc}", shared):
-                who = shared_name(f"{title} {desc}", shared)
-                counts_for = None if not_for_bills else f"{(bills_month or d):%Y-%m}"
-                transfers.setdefault(who, []).append({"id": row_id, "who": who, "date": d.isoformat(),
-                                                      "amount": _money(amount), "counts_for": counts_for,
-                                                      "moved": bool(bills_month) and not not_for_bills})
-                if not_for_bills:
-                    continue                     # their money, but not for the bills: not income either
-                owner = month_of(counts_for)     # the month it pays for (usually the one it posted in)
-                owner["shared"] += amount        # a roommate's share of the bills: lowers spending
-                owner["by"][who] = owner["by"].get(who, Decimal("0")) + amount
-            elif kind == "transfer":
-                continue
-            elif acct_kind == "credit_card":
-                continue                         # card purchases count when the bank pays the card
-            elif amount > 0:
-                if counts_as_income(kind, f"{title} {desc}", words, saved_only):
-                    m["income"] += amount
-                elif deposit_class(f"{title} {desc}", words) == "refund":
-                    m["expenses"] -= amount      # a refund or reversal lowers spending
-                # anything else coming in (friends, own transfers) isn't income
-            else:
-                m["expenses"] += share if share is not None else -amount   # card refunds (positive) lower spending
-        # With shares set, bills already count only the user's part; what
-        # roommates send just pays them back. Without, it lowers spending.
-        offset = (lambda v: Decimal("0")) if at_share else (lambda v: v["shared"])
-        out = [{"month": k, "income": _money(v["income"]), "expenses": _money(v["expenses"] - offset(v)),
-                "net": _money(v["income"] - v["expenses"] + offset(v)),
-                "shared_by_others": _money(v["shared"]),
-                "shared_by": {who: _money(a) for who, a in sorted(v["by"].items())},
-                "shared_bills": {b: _money(a) for b, a in sorted(v["bills"].items())},
-                "my_shares": {b: _money(a) for b, a in sorted(v["mine"].items())},
-                "bills_at_share": at_share} for k, v in sorted(months.items())]
-        total_in = sum((Decimal(m["income"]) for m in out), Decimal("0"))
-        total_out = sum((Decimal(m["expenses"]) for m in out), Decimal("0"))
-        return Response({"months": out, "total_income": _money(total_in), "total_expenses": _money(total_out),
-                         "total_net": _money(total_in - total_out),
-                         "shared_transfers": sorted((t for ts in transfers.values() for t in ts),
-                                                    key=lambda t: t["date"], reverse=True)})
+def monthly_summary(user, by_category=False):
+    """The months above (also used by the Year tab). by_category adds each month's
+    expenses by category, which add up to its total, and the bank's interest and fees
+    (not in the total)."""
+    from .income_policy import counts_as_income, deposit_class, income_words
+    from .income_policy import is_charge
+    from .models import MerchantRule
+    from .rules import bill_share, is_shared, shared_matchers, shared_name, shares_set
+    from .statements_only import is_on
+    words = income_words(user)
+    saved_only = is_on(user)
+    bill_rules = list(MerchantRule.objects.filter(user=user, treat_as="bill"))
+    at_share = shares_set(user)
+    shared = shared_matchers(user)
+    bills = shared_matchers(user, "bill")
+    months = {}
+    rows = (StatementTransaction.objects.filter(user=user)
+            .values_list("id", "date", "amount", "account__kind", "kind", "title", "description",
+                         "not_for_bills", "bills_month", "category", "expense__category"))
+    transfers = {}                           # roommate -> their transfers, to sort by hand
+
+    def month_of(key):
+        return months.setdefault(key, {"income": Decimal("0"), "expenses": Decimal("0"), "shared": Decimal("0"),
+                                       "by": {}, "bills": {}, "mine": {},
+                                       "cats": {}, "charges": Decimal("0")})
+
+    def spend(m, name, value):
+        m["expenses"] += value
+        m["cats"][name] = m["cats"].get(name, Decimal("0")) + value
+
+    for row_id, d, amount, acct_kind, kind, title, desc, not_for_bills, bills_month, category, saved_category in rows:
+        m = month_of(f"{d.year}-{d.month:02d}")
+        text = f"{title} {desc}"
+        if kind != "transfer" and is_charge(text) and not (amount > 0 and is_shared(text, shared)):
+            if acct_kind != "credit_card":
+                m["charges"] -= amount
+            continue                         # interest and fees aren't expenses
+        share = None
+        if amount < 0 and kind != "transfer" and bills and is_shared(text, bills):
+            bill = shared_name(text, bills)          # rent, utilities... paid in full
+            m["bills"][bill] = m["bills"].get(bill, Decimal("0")) - amount
+            share = bill_share(bill_rules, text, -amount)
+            m["mine"][bill] = m["mine"].get(bill, Decimal("0")) + (share if share is not None else -amount)
+        if amount > 0 and acct_kind != "credit_card" and shared and is_shared(f"{title} {desc}", shared):
+            who = shared_name(f"{title} {desc}", shared)
+            counts_for = None if not_for_bills else f"{(bills_month or d):%Y-%m}"
+            transfers.setdefault(who, []).append({"id": row_id, "who": who, "date": d.isoformat(),
+                                                  "amount": _money(amount), "counts_for": counts_for,
+                                                  "moved": bool(bills_month) and not not_for_bills})
+            if not_for_bills:
+                continue                     # their money, but not for the bills: not income either
+            owner = month_of(counts_for)     # the month it pays for (usually the one it posted in)
+            owner["shared"] += amount        # a roommate's share of the bills: lowers spending
+            owner["by"][who] = owner["by"].get(who, Decimal("0")) + amount
+        elif kind == "transfer":
+            continue
+        elif acct_kind == "credit_card":
+            continue                         # card purchases count when the bank pays the card
+        elif amount > 0:
+            if counts_as_income(kind, f"{title} {desc}", words, saved_only):
+                m["income"] += amount
+            elif deposit_class(f"{title} {desc}", words) == "refund":
+                spend(m, "Refunds", -amount)     # a refund or reversal lowers spending
+            # anything else coming in (friends, own transfers) isn't income
+        else:
+            spend(m, saved_category or category or "Other", share if share is not None else -amount)
+    # With shares set, bills already count only the user's part; what
+    # roommates send just pays them back. Without, it lowers spending.
+    offset = (lambda v: Decimal("0")) if at_share else (lambda v: v["shared"])
+    out = [{"month": k, "income": _money(v["income"]), "expenses": _money(v["expenses"] - offset(v)),
+            "net": _money(v["income"] - v["expenses"] + offset(v)),
+            "shared_by_others": _money(v["shared"]),
+            "shared_by": {who: _money(a) for who, a in sorted(v["by"].items())},
+            "shared_bills": {b: _money(a) for b, a in sorted(v["bills"].items())},
+            "my_shares": {b: _money(a) for b, a in sorted(v["mine"].items())},
+            "bills_at_share": at_share} for k, v in sorted(months.items())]
+    total_in = sum((Decimal(m["income"]) for m in out), Decimal("0"))
+    total_out = sum((Decimal(m["expenses"]) for m in out), Decimal("0"))
+    summary = {"months": out, "total_income": _money(total_in), "total_expenses": _money(total_out),
+                     "total_net": _money(total_in - total_out),
+                     "shared_transfers": sorted((t for ts in transfers.values() for t in ts),
+                                                key=lambda t: t["date"], reverse=True)}
+    if by_category:
+        for m, (_, v) in zip(out, sorted(months.items())):
+            cats = dict(v["cats"])
+            if offset(v):
+                cats["Roommates paid back"] = cats.get("Roommates paid back", Decimal("0")) - offset(v)
+            m["categories"], m["bank_charges"] = cats, v["charges"]
+    return summary
 
 
 class StatementBreakdownView(APIView):
@@ -330,6 +366,15 @@ class StatementBreakdownView(APIView):
     def get(self, request):
         from .statement_breakdown import breakdown
         return Response(breakdown(request.user, request.query_params.get("month")))
+
+
+class YearView(APIView):
+    """GET /api/statements/year/?year=2026 - one year's income and expenses (year_summary.py)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .year_summary import year_summary
+        return Response(year_summary(request.user, request.query_params.get("year")))
 
 
 class CardAnalysisView(APIView):

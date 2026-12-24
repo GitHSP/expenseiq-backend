@@ -43,6 +43,20 @@ def item_json(it):
             "is_completed": it.is_completed, "due_day": it.due_day, "linked_debt": it.linked_debt_id}
 
 
+def bank_choices(user):
+    """The bank account whose typed balance starts the run (Cash flow's), or the ones
+    to pick from to type one in."""
+    from expenses.account_views import _main_bank
+    from expenses.models import Account
+    main = _main_bank(user)
+    return {
+        "bank_account": {"id": main.id, "name": main.name, "typed": _money(main.current_balance),
+                         "updated_at": main.balance_updated_at.isoformat()} if main else None,
+        "bank_accounts": [{"id": a.id, "name": a.name, "kind": a.kind} for a in Account.objects.filter(
+            user=user, closed=False, kind__in=("chequing", "savings")).order_by("kind", "name")],
+    }
+
+
 def build_upcoming(user, today):
     end = max(date(today.year, today.month, monthrange(today.year, today.month)[1]), today + timedelta(days=MIN_DAYS))
     cf = build_cashflow(user, today=today, end=end)
@@ -89,18 +103,8 @@ def build_upcoming(user, today):
                            "usage_after": _pct(after, d.credit_limit)}
         out.append(row)
 
-    # The bank account whose typed balance starts the run (Cash flow's), or the ones
-    # to pick from to type one in.
-    from expenses.account_views import _main_bank
-    from expenses.models import Account
-    main_bank = _main_bank(user)
-    banks = [{"id": a.id, "name": a.name, "kind": a.kind}
-             for a in Account.objects.filter(user=user, closed=False, kind__in=("chequing", "savings")).order_by("kind", "name")]
-
     return {
-        "bank_account": {"id": main_bank.id, "name": main_bank.name, "typed": _money(main_bank.current_balance),
-                         "updated_at": main_bank.balance_updated_at.isoformat()} if main_bank else None,
-        "bank_accounts": banks,
+        **bank_choices(user),
         "today": today.isoformat(), "end": end.isoformat(),
         "payday": payday.isoformat() if payday else None,
         "bank_now": _money(cf["start_balance"]), "balance_source": cf["balance_source"],
