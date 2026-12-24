@@ -715,5 +715,10 @@ class BalanceSincePlannerTests(TestCase):
         other = Account.objects.create(user=self.user, name="Savings", kind="savings")
         self.client.patch(f"/api/statements/accounts/{other.id}/", {"current_balance": "50"}, format="json")
         d = self.client.get("/api/statements/accounts/available/").data
-        self.assertFalse(d["estimated"])
+        # Bills are paid from the only chequing account; the savings balance stays as typed.
+        self.assertEqual([a["estimated_balance"] for a in sorted(d["accounts"], key=lambda a: a["name"])], ["1043.00", None])
+        chq2 = Account.objects.create(user=self.user, name="Chequing 2", kind="chequing")
+        self.client.patch(f"/api/statements/accounts/{chq2.id}/", {"current_balance": "0"}, format="json")
+        d = self.client.get("/api/statements/accounts/available/").data
+        self.assertFalse(d["estimated"])                                     # which one paid? don't guess
         self.assertEqual(d["total_available"], "1350.00")

@@ -36,12 +36,9 @@ def _balance_at(account, when):
 
 def record(user, today=None):
     """Save (or refresh) this month's snapshot from today's figures."""
-    from expenses.models import Account, Statement
+    from expenses.account_views import bank_balances
     today = today or timezone.localdate()
-    banks = D0
-    for acc in Account.objects.filter(user=user, kind__in=("chequing", "savings"), closed=False):
-        st = Statement.objects.filter(account=acc, new_balance__isnull=False).order_by("-period_end").first()
-        banks += st.new_balance if st else D0
+    banks = sum((b for _, b, _ in bank_balances(user, today) if b is not None), D0)
     debts = sum((d.current_balance for d in Debt.objects.filter(user=user, is_active=True, current_balance__gt=0)), D0)
     NetWorthSnapshot.objects.update_or_create(
         user=user, month=today.replace(day=1),

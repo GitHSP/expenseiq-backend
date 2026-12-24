@@ -91,17 +91,44 @@ class AccountListView(APIView):
 
 
 def _main_bank(user):
-    """The one bank account with a typed-in balance. Planner payments ticked after
-    that balance was typed are taken off it (and income added). With several bank
-    balances we can't tell which account paid, so nothing is estimated."""
-    accounts = list(Account.objects.filter(user=user, closed=False, kind__in=("chequing", "savings"),
-                                           current_balance__isnull=False, balance_updated_at__isnull=False)[:2])
+    """The bank account the bills are paid from: the one with a typed-in balance, or the
+    only chequing one of several. Planner payments ticked after that balance was typed are
+    taken off it (and pay added). With two chequing balances we can't tell which account
+    paid, so nothing is estimated."""
+    accounts = typed_accounts(user)
+    if len(accounts) > 1:
+        accounts = [a for a in accounts if a.kind == "chequing"]
     return accounts[0] if len(accounts) == 1 else None
 
 
-def _since_update(account):
-    """Planner checklist items ticked since the balance was typed: paid out of the
-    bank (anything not paid by card, card payments included) or income received."""
+def typed_accounts(user):
+    """Open bank accounts whose balance was typed in from the bank app."""
+    return list(Account.objects.filter(user=user, closed=False, kind__in=("chequing", "savings"),
+                                       current_balance__isnull=False, balance_updated_at__isnull=False))
+
+
+def bank_balances(user, today=None):
+    """What's in each open bank account now, the figures every screen uses: [(account,
+    balance or None, as of date or None)]. The balance typed in (less what's ticked since,
+    plus pay since), else the newest statement's."""
+    since, out = _balances_for(user, today), []
+    for a in Account.objects.filter(user=user, closed=False, kind__in=("chequing", "savings")):
+        b = _balance(a, since.get(a.id))
+        if b["current_balance"] is not None:
+            out.append((a, Decimal(b["estimated_balance"] or b["current_balance"]),
+                        timezone.localtime(a.balance_updated_at).date() if a.balance_updated_at else None))
+            continue
+        st = Statement.objects.filter(account=a, new_balance__isnull=False).order_by("-period_end").first()
+        out.append((a, st.new_balance if st else None, st.period_end if st else None))
+    return out
+
+
+def _since_update(account, today=None):
+    """What has moved since the balance was typed: Planner checklist items ticked (paid out
+    of the bank: anything not paid by card, card payments included; or income received),
+    and pay that was due since (`pay`: it lands by itself, nobody ticks it)."""
+    from financial_planner.cashflow import _pay_since
+    from financial_planner.day_views import local_now
     from financial_planner.models import ChecklistItem
     items = (ChecklistItem.objects
              .filter(monthly_plan__user=account.user, is_completed=True, completed_at__gt=account.balance_updated_at)
@@ -121,7 +148,11 @@ def _since_update(account):
             paid += amount
         rows.append({"label": it.label, "amount": _money(amount), "income": income,
                      "date": it.completed_at.date().isoformat()})
-    return {"paid": _money(paid), "received": _money(received), "items": rows[-10:], "count": len(rows)}
+    pay = _pay_since(account.user, timezone.localtime(account.balance_updated_at).date(),
+                     today or local_now(account.user).date())
+    return {"paid": _money(paid), "received": _money(received), "items": rows[-10:], "count": len(rows) + len(pay),
+            "pay": [{**p, "amount": _money(p["amount"])} for p in pay],
+            "pay_total": _money(sum((p["amount"] for p in pay), Decimal("0")))}
 
 
 def _balance(a, since=None):
@@ -129,7 +160,7 @@ def _balance(a, since=None):
     `since`, the balance is estimated from Planner payments ticked after it was typed."""
     estimate = None
     if a.current_balance is not None and since and since["count"]:
-        estimate = a.current_balance + Decimal(since["received"]) - Decimal(since["paid"])
+        estimate = a.current_balance + Decimal(since["received"]) + Decimal(since["pay_total"]) - Decimal(since["paid"])
     balance = estimate if estimate is not None else a.current_balance
     return {
         "current_balance": _money(a.current_balance) if a.current_balance is not None else None,
@@ -141,10 +172,10 @@ def _balance(a, since=None):
     }
 
 
-def _balances_for(user):
-    """account id -> what was ticked since its balance, for the one main bank account."""
+def _balances_for(user, today=None):
+    """account id -> what has moved since its balance, for the one main bank account."""
     main = _main_bank(user)
-    return {main.id: _since_update(main)} if main else {}
+    return {main.id: _since_update(main, today)} if main else {}
 
 
 def _amount(value, field, allow_negative):

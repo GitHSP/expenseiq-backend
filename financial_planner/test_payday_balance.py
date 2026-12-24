@@ -53,6 +53,46 @@ class SafeToSpendTests(TestCase):
             f = self.on(day, lambda: forecast(self.user, day, days=5))
             self.assertEqual(D(str(f["points"][-1]["balance"])), D("1700"))
 
+    def test_every_screen_has_the_same_balance(self):
+        from assistant.quick import net_worth as quick_net_worth
+        from assistant.tools import get_bank_balance, get_before_payday, update_bank_balance
+        from .insights_more import forecast
+        from .upcoming import build_upcoming
+        from .views import net_worth
+        from .widget import build_widget
+        day = date(2026, 12, 28)
+
+        def everywhere():
+            with mock.patch("financial_planner.day_views.local_now", return_value=datetime(2026, 12, 28, 9)):
+                nw = net_worth(self.user)
+                return {
+                    "available": get_bank_balance(self.user)["total_balance"], "before payday": get_before_payday(self.user)["bank_available"],
+                    "cash flow": build_cashflow(self.user, today=day)["start_balance"], "home": today_money(self.user, day)["bank_now"],
+                    "upcoming": build_upcoming(self.user, day)["bank_now"], "insights": forecast(self.user, day)["start"],
+                    "net worth": sum(D(b["balance"]) for b in nw["banks"] if b["balance"]), "trend": nw["history"][-1]["banks"],
+                    "widget": build_widget(self.user, day)["balance"]["now"]}
+
+        self.bank_is("300", 2026, 12, 23, 9)                                  # the 25th's pay came since
+        for name, v in self.on(day, everywhere).items():
+            self.assertEqual(D(str(v)), D("1700"), name)
+        Account.objects.create(user=self.user, name="Savings", kind="savings", current_balance=D("50"),
+                               balance_updated_at=timezone.make_aware(datetime(2026, 12, 23, 9)))
+        for name, v in self.on(day, everywhere).items():
+            self.assertEqual(D(str(v)), D("1750"), name)
+        self.on(day, lambda: update_bank_balance(self.user, "900", account="Chequing"))      # told to Aurora
+        for name, v in self.on(day, everywhere).items():
+            self.assertEqual(D(str(v)), D("950"), name)
+        self.assertIn("950", self.on(day, lambda: quick_net_worth(self.user, "", day)))
+
+    def test_two_chequing_balances_are_added_up(self):
+        from .insights_more import forecast
+        day = date(2026, 12, 28)
+        self.bank_is("300", 2026, 12, 28, 8)
+        Account.objects.create(user=self.user, name="Joint", kind="chequing", current_balance=D("200"),
+                               balance_updated_at=timezone.make_aware(datetime(2026, 12, 28, 8)))
+        self.assertEqual(self.on(day, lambda: today_money(self.user, day))["bank_now"], "500.00")
+        self.assertEqual(D(str(self.on(day, lambda: forecast(self.user, day))["start"])), D("500"))
+
     def test_safe_to_spend_never_has_the_next_pay_in_it(self):
         self.bank_is("300", 2026, 12, 20, 9)
         t = self.on(date(2026, 12, 20), lambda: today_money(self.user, date(2026, 12, 20)))

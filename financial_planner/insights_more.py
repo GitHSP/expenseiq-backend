@@ -52,13 +52,12 @@ def _months_back(today, n):
 
 def _start_balance(user, today):
     """(balance, overdraft, where it came from): the same opening balance as Cash flow and Upcoming."""
-    from expenses.account_views import _main_bank
+    from expenses.account_views import typed_accounts
     from expenses.models import Account
     from .cashflow import opening_balance
     bal, source, typed, _st_bal, st_date = opening_balance(user, today)
     if source == "typed":
-        main = _main_bank(user)
-        return bal, main.overdraft_limit or D0, f"{typed['account']}, the balance you typed in"
+        return bal, sum((a.overdraft_limit or D0 for a in typed_accounts(user)), D0), f"{typed['account']}, the balance you typed in"
     if st_date is None:
         return None, D0, None
     acc = Account.objects.filter(user=user, kind="chequing", closed=False).first()

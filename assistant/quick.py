@@ -495,13 +495,10 @@ def goals(user, q, today):
 
 
 def net_worth(user, q, today):
-    from expenses.models import Account, Statement
+    from expenses.account_views import bank_balances
     from financial_planner.models import Debt, Investment
     from financial_planner.investments import summarize
-    banks = D0
-    for acc in Account.objects.filter(user=user, kind__in=("chequing", "savings"), closed=False):
-        st = Statement.objects.filter(account=acc, new_balance__isnull=False).order_by("-period_end").first()
-        banks += st.new_balance if st else D0
+    banks = sum((b for _, b, _ in bank_balances(user, today) if b is not None), D0)
     debts = sum((d.current_balance for d in Debt.objects.filter(user=user, is_active=True)), D0)
     inv = {}
     for i in Investment.objects.filter(user=user, is_active=True).prefetch_related("payments"):

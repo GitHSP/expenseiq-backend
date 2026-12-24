@@ -1606,7 +1606,7 @@ def get_bank_balance(user, **kwargs):
         return {"ok": True, "accounts": rows, "message": "No bank balance typed in yet (Accounts page, or tell me)."}
     return {"ok": True, "accounts": rows, "total_available": data["total_available"], "total_balance": data["total_balance"],
             "estimated": data["estimated"],
-            "note": "estimated_balance = the typed balance minus Planner payments ticked since; available = balance + overdraft."}
+            "note": "estimated_balance = the typed balance minus Planner payments ticked since, plus pay due since; available = balance + overdraft."}
 
 
 def update_bank_balance(user, balance, account=None, overdraft=None, **kwargs):

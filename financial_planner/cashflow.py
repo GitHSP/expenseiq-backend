@@ -11,7 +11,7 @@ from decimal import Decimal
 from django.utils import timezone
 
 from .schedule import main_pay_source, months as _months, payments
-from .services import _desired_items
+from .services import _desired_items, _generated_key
 
 
 BUFFER_DAYS = 45          # statements older than this make the starting balance a guess
@@ -34,12 +34,17 @@ def _pay_since(user, after, today):
     """The Planner's expected income due after `after` and before today: pay lands by
     itself (income isn't ticked in the Planner), so it counts as received. Today's
     is left out: the schedule every forecast adds to this balance starts with today."""
+    from .models import ChecklistItem
     out = []
     for y, m in _months(after, today):
         desired, _ = _desired_items(user, y, m)
+        # Ticked by hand after all: that's counted with what's ticked, not again here.
+        ticked = {_generated_key(i) for i in ChecklistItem.objects.filter(
+            monthly_plan__user=user, monthly_plan__year=y, monthly_plan__month=m, category="income",
+            is_completed=True).select_related("recurring_item")}
         last = monthrange(y, m)[1]
         for _key, f in desired:
-            if f["category"] != "income" or not f["due_day"]:
+            if f["category"] != "income" or not f["due_day"] or _key in ticked:
                 continue
             when = date(y, m, min(f["due_day"], last))
             if after < when < today:
@@ -48,21 +53,24 @@ def _pay_since(user, after, today):
 
 
 def _typed_balance(user, today):
-    """The balance typed in from the bank app (Accounts → Available), less the
-    Planner payments ticked since, plus income ticked since and pay that was due
-    since but isn't ticked; None if there isn't one."""
-    from expenses.account_views import _main_bank, _since_update
-    main = _main_bank(user)
-    if not main:
+    """What's in the bank by the balances typed in from the bank app (Accounts, Upcoming or
+    Aurora), all accounts together: the same total as Home's Available now. Payments ticked
+    and pay due since come off / go on the main account. None if no balance was typed."""
+    from expenses.account_views import _main_bank, _since_update, typed_accounts
+    accounts = typed_accounts(user)
+    if not accounts:
         return None
-    since = _since_update(main)
-    typed_on = timezone.localtime(main.balance_updated_at).date()
-    pay = _pay_since(user, typed_on, today)
-    pay_total = sum((p["amount"] for p in pay), Decimal("0.00"))
-    return {"balance": main.current_balance + Decimal(since["received"]) - Decimal(since["paid"]) + pay_total,
-            "typed": main.current_balance, "updated_at": main.balance_updated_at, "account": main.name,
-            "paid_since": Decimal(since["paid"]), "received_since": Decimal(since["received"]) + pay_total,
-            "pay_since": pay}
+    main = _main_bank(user)
+    typed = sum((a.current_balance for a in accounts), Decimal("0.00"))
+    if not main:                                 # two chequing accounts: nothing to estimate from
+        return {"balance": typed, "typed": typed, "updated_at": max(a.balance_updated_at for a in accounts),
+                "account": f"{len(accounts)} accounts", "paid_since": Decimal("0.00"),
+                "received_since": Decimal("0.00"), "pay_since": []}
+    since = _since_update(main, today)
+    paid, received = Decimal(since["paid"]), Decimal(since["received"]) + Decimal(since["pay_total"])
+    return {"balance": typed + received - paid, "typed": typed, "updated_at": main.balance_updated_at,
+            "account": main.name if len(accounts) == 1 else f"{main.name} + {len(accounts) - 1} more",
+            "paid_since": paid, "received_since": received, "pay_since": since["pay"]}
 
 
 def opening_balance(user, today, balance=None):

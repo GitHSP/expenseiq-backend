@@ -759,8 +759,8 @@ class PremiumCheckView(APIView):
 
 
 class NetWorthView(APIView):
-    """What you own minus what you owe. Bank balances (CAD) come from each
-    chequing/savings account's newest statement; investments are in their
+    """What you own minus what you owe. Bank balances (CAD) are the ones typed in,
+    else each chequing/savings account's newest statement; investments are in their
     own currency, so the app converts them for the total."""
     permission_classes = [IsAuthenticated]
 
@@ -770,15 +770,10 @@ class NetWorthView(APIView):
 
 def net_worth(user):
     """Banks, debts and investments (each in its own currency) and the trend."""
-    from expenses.models import Account, Statement
+    from expenses.account_views import bank_balances
     from .investments import summarize
-    banks = []
-    for acc in Account.objects.filter(user=user, kind__in=("chequing", "savings"), closed=False):
-        st = (Statement.objects.filter(account=acc, new_balance__isnull=False)
-              .order_by("-period_end").first())
-        banks.append({"id": acc.id, "name": acc.name, "currency": "CAD",
-                      "balance": str(st.new_balance) if st else None,
-                      "as_of": st.period_end.isoformat() if st else None})
+    banks = [{"id": acc.id, "name": acc.name, "currency": "CAD", "balance": str(b) if b is not None else None,
+              "as_of": as_of.isoformat() if as_of else None} for acc, b, as_of in bank_balances(user)]
     debts = [{"id": d.id, "name": d.name, "currency": "CAD", "balance": str(d.current_balance)}
              for d in Debt.objects.filter(user=user, is_active=True, current_balance__gt=0)]
     investments = []
