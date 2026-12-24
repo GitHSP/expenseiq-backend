@@ -138,11 +138,13 @@ def to_review(user):
         name = _key(t.title)
         g = groups.setdefault((kind, name.lower()), {
             "kind": kind, "merchant": name, "count": 0, "total": Decimal("0"), "ids": [],
-            "first": t.date, "last": t.date, "accounts": set(), "sample": t.description[:80],
+            "first": t.date, "last": t.date, "accounts": set(), "sample": t.description[:80], "rows": [],
             "generic": bool(GENERIC.match(name))})
         g["count"] += 1
         g["total"] += -t.amount
         g["ids"].append(t.id)
+        g["rows"].append({"id": t.id, "date": t.date.isoformat(), "amount": str(-t.amount), "text": t.description,
+                          "account": t.account.name})
         g["first"], g["last"] = min(g["first"], t.date), max(g["last"], t.date)
         g["accounts"].add(t.account.name)
 
@@ -156,9 +158,19 @@ def to_review(user):
         add("not_saved", t)
     out = []
     for g in groups.values():
+        g["rows"].sort(key=lambda r: r["date"], reverse=True)
         out.append({**g, "total": str(g["total"]), "first": g["first"].isoformat(), "last": g["last"].isoformat(),
                     "accounts": sorted(g["accounts"])})
     return sorted(out, key=lambda g: (-Decimal(g["total"]), g["merchant"]))
+
+
+def _with_rows(user, items):
+    """The expenses behind each merchant Aurora flagged, newest first."""
+    ids = {i for item in items for i in item["ids"]}
+    found = {e.id: e for e in Expense.objects.filter(user=user, id__in=ids).only("id", "date", "amount", "title")} if ids else {}
+    return [{**item, "rows": sorted(({"id": e.id, "date": e.date.isoformat(), "amount": str(e.amount), "text": e.title, "account": ""}
+                                     for e in (found.get(i) for i in item["ids"]) if e), key=lambda r: r["date"], reverse=True)}
+            for item in items]
 
 
 def analyse(user):
@@ -172,7 +184,7 @@ def analyse(user):
         "statements_only": {"on": so["on"], "typed_in": so["typed_in"], "typed_in_total": so["typed_in_total"],
                             "from_statements": so["from_statements"], "pending": so["pending"]},
         "duplicates": dups, "not_counted": missing, "to_review": review, "ai_suggest": ai_available(user),
-        "recheck": recheck_saved(user),
+        "recheck": _with_rows(user, recheck_saved(user)),
         "count": len(dups) + len(missing) + len(review) + (0 if is_on(user) or not so["typed_in"] else 1),
     }
 

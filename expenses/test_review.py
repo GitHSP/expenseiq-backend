@@ -68,6 +68,20 @@ class ReviewTests(TestCase):
         self.assertEqual(analyse(self.user)["not_counted"], [])
         self.assertEqual(Expense.objects.get().amount, D("10"))
 
+    def test_a_group_lists_its_transactions_and_one_can_differ(self):
+        a, b = self.row("Sample Shop", "10", 5), self.row("Sample Shop", "30", 9)
+        g = analyse(self.user)["to_review"][0]
+        self.assertEqual([(r["id"], r["date"], r["amount"], r["text"], r["account"]) for r in g["rows"]],
+                         [(b.id, "2026-01-09", "30.00", "SAMPLE SHOP", "Chequing"), (a.id, "2026-01-05", "10.00", "SAMPLE SHOP", "Chequing")])
+        resolve(self.user, "categorize", ids=[b.id], category="Shopping", merchant="Sample Shop", remember=False)
+        self.assertEqual([r["id"] for r in analyse(self.user)["to_review"][0]["rows"]], [a.id])   # the other still waits
+        self.assertFalse(MerchantRule.objects.exists())
+
+    def test_flagged_merchants_list_their_expenses(self):
+        from .review import _with_rows
+        t = self.row("Sample Shop", "10", 5)
+        self.assertEqual([r["id"] for r in _with_rows(self.user, [{"ids": [t.expense_id, 999999]}])[0]["rows"]], [t.expense_id])
+
     def test_one_answer_covers_every_month_and_future(self):
         a = self.row("TIM HORTONS #1234", "3.20", 3)
         b = self.row("TIM HORTONS #5678", "4.10", 17)
