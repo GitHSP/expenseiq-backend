@@ -5,7 +5,6 @@ cards close to their limit, spending limits nearly used up, and accounts
 whose statements haven't been uploaded for a while. Shown on the Dashboard
 and, with send_reminders, emailed as a daily digest.
 """
-from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -15,8 +14,6 @@ from .models import ChecklistItem, Debt
 from .services import _desired_items, _generated_key
 
 LIMIT_NEAR = Decimal("0.95")  # a card at 95% of its limit or more
-REPORTED_TARGET = Decimal("0.30")   # card usage the bureaus see on the statement date: under 30% is the usual aim
-CLOSE_SOON_DAYS = 7          # remind this many days before a card's statement closes
 PRICE_UP = Decimal("0.15")   # a regular charge 15% (and $3) above its usual amount
 NEW_CHARGE_DAYS = 60         # a regular charge first seen this recently counts as new
 BUDGET_NEAR = 80             # a spending limit 80% used or more
@@ -65,32 +62,13 @@ def _uploads(user, today):
     return out
 
 
-def _next_on_day(day, today):
-    """The next date (today or later) falling on this day of the month."""
-    y, m = today.year, today.month
-    for _ in range(2):
-        d = date(y, m, min(day, monthrange(y, m)[1]))
-        if d >= today:
-            return d
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
-    return d
-
-
-def _closing_soon(user, today, days=CLOSE_SOON_DAYS):
-    """Cards whose statement closes soon while more than 30% of the limit is used:
-    the balance on that day is what the credit bureaus see."""
-    from expenses.models import Statement
-    out = []
-    for d in Debt.objects.filter(user=user, is_active=True, credit_limit__gt=0, current_balance__gt=0):
-        last = Statement.objects.filter(account__debt=d).order_by("-period_end").first()
-        if not last or d.current_balance <= d.credit_limit * REPORTED_TARGET:
-            continue
-        closes = _next_on_day(last.period_end.day, today)
-        if (closes - today).days <= days:
-            to_target = (d.current_balance - d.credit_limit * REPORTED_TARGET).quantize(Decimal("0.01"))
-            out.append({"type": "close", "label": d.name, "date": closes.isoformat(), "days": (closes - today).days,
-                        "percent": round(float(d.current_balance / d.credit_limit * 100)), "to_target": to_target})
-    return sorted(out, key=lambda c: c["date"])
+def _closing_soon(user, today):
+    """Cards to pay down before their statement closes (statement_close.py)."""
+    from .statement_close import closing_soon
+    try:
+        return closing_soon(user, today)
+    except Exception:                       # a reminder must never fail because of the forecast
+        return []
 
 
 def _changes(user, today):

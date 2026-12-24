@@ -129,8 +129,11 @@ class StatementCloseAndChangeTests(TestCase):
 
     def test_card_closing_soon_and_amount_to_get_under_30(self):
         r = build_reminders(self.user, today=date(2026, 4, 10))
-        self.assertEqual(r["closing"], [{"type": "close", "label": "Visa", "date": "2026-04-15", "days": 5,
-                                         "percent": 80, "to_target": Decimal("500.00")}])
+        # 800 plus 31 days of usual spending (86.95 over a 28-day statement) = 896.27 of 1,000; no target set: 30%.
+        c = r["closing"][0]
+        self.assertEqual((c["label"], c["date"], c["days"], c["pay_by"], c["percent"], c["likely_percent"], c["target"],
+                          c["own_target"], c["to_target"]),
+                         ("Visa", "2026-04-15", 5, "2026-04-12", 80, 89.6, 30, False, Decimal("597")))
         self.assertEqual(build_reminders(self.user, today=date(2026, 4, 1))["closing"], [])   # 14 days away
         Debt.objects.filter(pk=self.card.pk).update(current_balance=Decimal("200"))
         self.assertEqual(build_reminders(self.user, today=date(2026, 4, 10))["closing"], [])  # already under 30%

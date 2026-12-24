@@ -114,10 +114,25 @@ def _add(y, m, n):
     return k // 12, k % 12 + 1
 
 
+def _comes(rec, year, month):
+    """Does an income that isn't weekly or every 2 weeks come that month?"""
+    from .models import RecurringItem
+    from .services import recurring_end
+    ends = recurring_end(rec)
+    if ends and (year, month) > (ends.year, ends.month):
+        return False
+    step = RecurringItem.MONTH_STEP.get(rec.frequency)
+    if step:
+        a = rec.anchor_date
+        gap = (year - a.year) * 12 + month - a.month if a else -1
+        if gap < 0 or gap % step:
+            return False
+    return True
+
+
 def _month_income(user, year, month, hourly):
     """(planned, expected or None) income of every source that month."""
     from .models import RecurringItem
-    from .services import recurring_end
     planned, expected, any_hours = Decimal("0"), Decimal("0"), False
     for rec in RecurringItem.objects.filter(user=user, is_active=True, category="income").prefetch_related("investments"):
         if rec.frequency in WEEKS:
@@ -128,15 +143,8 @@ def _month_income(user, year, month, hourly):
             if rec.id in hourly:
                 any_hours = any_hours or any(pay_for(rec, *hourly[rec.id], d)["entered"] for d, _ in usual)
             continue
-        ends = recurring_end(rec)
-        if ends and (year, month) > (ends.year, ends.month):
+        if not _comes(rec, year, month):
             continue
-        step = RecurringItem.MONTH_STEP.get(rec.frequency)
-        if step:
-            a = rec.anchor_date
-            gap = (year - a.year) * 12 + month - a.month if a else -1
-            if gap < 0 or gap % step:
-                continue
         planned += rec.amount
         expected += rec.amount
     return planned.quantize(CENT), expected.quantize(CENT) if any_hours else None
@@ -172,6 +180,49 @@ def _deposit(user, rec, payday, taken):
             taken.add(line.id)
             return line.amount
     return None
+
+
+def still_expected(user, year, month, today):
+    """Pay for a month that isn't in Glacier as income yet: [{label, date, amount, from_hours,
+    hours, past}]. From the hours typed in (whichever income the Planner runs on), else the
+    usual pay. Left out once it's in the income list, or once the statement for that day is
+    uploaded (the statement says what really came)."""
+    from calendar import monthrange
+    from expenses.models import Income, Statement, StatementTransaction
+    from .models import RecurringItem
+    first, last = date(year, month, 1), date(year, month, monthrange(year, month)[1])
+    hourly = load(user)
+    incomes = list(Income.objects.filter(user=user, date__gte=first - timedelta(days=NEAR),
+                                         date__lte=last + timedelta(days=NEAR)))
+    pay_accounts = StatementTransaction.objects.filter(user=user, kind="income").values("account")
+    covered = list(Statement.objects.filter(user=user, account__in=pay_accounts, period_start__lte=last, period_end__gte=first)
+                   .values_list("period_start", "period_end"))
+    rows = []
+    for rec in RecurringItem.objects.filter(user=user, is_active=True, category="income").prefetch_related("investments"):
+        if rec.frequency in WEEKS:
+            for d, amount in pays_in(rec, year, month, hourly.get(rec.id)):
+                p = pay_for(rec, *hourly[rec.id], d) if rec.id in hourly else None
+                rows.append((rec, d, amount, p if p and p["entered"] else None))
+        elif _comes(rec, year, month):
+            rows.append((rec, date(year, month, min(rec.due_day, last.day)) if rec.due_day else None, rec.amount, None))
+    taken, out = set(), []
+    for rec, d, amount, p in sorted(rows, key=lambda r: (r[1] or last, r[0].label)):
+        words = rec.average_from.strip().lower()
+        lo, hi = (d - timedelta(days=NEAR), d + timedelta(days=NEAR)) if d else (first, last)
+        near = [i for i in incomes if i.id not in taken and lo <= i.date <= hi]
+        # Its name on the statement, else about the same amount.
+        got = next((i for i in near if words and words in f"{i.title} {i.notes}".lower()), None) or next(
+            (i for i in near if amount * Decimal("0.6") <= i.amount <= amount * Decimal("1.4")), None)
+        if got:
+            taken.add(got.id)
+            continue
+        if amount <= 0 or any(a <= (d or last) <= b for a, b in covered):
+            continue
+        hours = [w["hours"] for w in p["weeks"] if w["hours"] is not None] if p else []
+        out.append({"label": rec.label, "date": d.isoformat() if d else None, "amount": str(amount),
+                    "from_hours": bool(p), "hours": str(sum(hours)) if p else None,
+                    "all_entered": bool(p) and len(hours) == len(p["weeks"]), "past": bool(d and d < today)})
+    return out
 
 
 def _shift_hours(shifts, start):
@@ -323,3 +374,19 @@ class PayHoursView(APIView):
         except Bad as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         return self.get(request)
+
+
+class ExpectedIncomeView(APIView):
+    """GET /api/fp/expected-income/?month=2026-12: that month's pay that isn't in Glacier yet."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .day_views import local_now
+        today = local_now(request.user).date()
+        try:
+            first = date.fromisoformat(f"{request.query_params.get('month') or today.strftime('%Y-%m')}-01")
+        except ValueError:
+            return Response({"error": "month must look like 2027-01."}, status=status.HTTP_400_BAD_REQUEST)
+        rows = still_expected(request.user, first.year, first.month, today)
+        return Response({"month": first.strftime("%Y-%m"), "items": rows,
+                         "total": str(sum((Decimal(r["amount"]) for r in rows), Decimal("0.00")))})

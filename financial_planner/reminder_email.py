@@ -37,6 +37,11 @@ def _short_line(s):
             f"({s['label']}); about {money(s['gap'])} short at the lowest point. Open Upcoming or Cash flow in Glacier for ways to cover it.")
 
 
+def _day(iso):
+    d = date.fromisoformat(iso)
+    return f"{d:%b} {d.day}"
+
+
 def subject(r):
     if r.get("short"):
         s = r["short"]
@@ -66,8 +71,8 @@ def text(r, app_url):
         out.append(f"  Total: {money(sum((Decimal(d['amount']) for d in r['due']), Decimal(0)))}")
         out.append("")
     if r.get("closing"):
-        out.append("PAY BEFORE THE STATEMENT CLOSES (helps your credit score)")
-        out += [f"  {c['label']}: closes {when(c)}, {c['percent']}% used. Pay {money(c['to_target'])} to report under 30%."
+        out.append("PAY BEFORE THE STATEMENT CLOSES (a lower balance gets reported)")
+        out += [f"  {c['label']}: closes {when(c)}, likely at {c['likely_percent']:g}%. Pay {money(c['to_target'])} more by {_day(c['pay_by'])} for {c['target']}%."
                 for c in r["closing"]]
         out.append("")
     if r["limits"]:
@@ -119,7 +124,7 @@ def html(r, app_url, name=""):
         parts.append(_section("Due soon", rows))
     if r.get("closing"):
         parts.append(_section("Pay before the statement closes", "".join(
-            _row(c["label"], f"Closes {when(c)} · {c['percent']}% used · helps your credit score",
+            _row(c["label"], f"Closes {when(c)} · likely {c['likely_percent']:g}%, target {c['target']}% · pay by {_day(c['pay_by'])}",
                  f"Pay {money(c['to_target'])}", "#b45309") for c in r["closing"])))
     if r["limits"]:
         parts.append(_section("Cards near their limit", "".join(
@@ -183,7 +188,7 @@ def weekly_text(w, app_url):
     if w["due"]:
         out += ["", "DUE NEXT WEEK"] + [f"  {when(d):<12} {d['label']}  {money(d['amount'])}" for d in w["due"]]
     if w["closing"]:
-        out += ["", "PAY BEFORE THE STATEMENT CLOSES"] + [f"  {c['label']}: closes {when(c)}, pay {money(c['to_target'])}" for c in w["closing"]]
+        out += ["", "PAY BEFORE THE STATEMENT CLOSES"] + [f"  {c['label']}: closes {when(c)}, pay {money(c['to_target'])} more by {_day(c['pay_by'])}" for c in w["closing"]]
     if w["changes"]:
         out += ["", "REGULAR CHARGES THAT CHANGED"] + [f"  {c['label']}: {_change_line(c)}" for c in w["changes"]]
     if w["debt_free"]:
@@ -206,7 +211,7 @@ def weekly_html(w, app_url, name=""):
         parts.append(_section("Due next week", "".join(_row(d["label"], when(d), money(d["amount"])) for d in w["due"])))
     if w["closing"]:
         parts.append(_section("Pay before the statement closes", "".join(
-            _row(c["label"], f"Closes {when(c)} · {c['percent']}% used", f"Pay {money(c['to_target'])}", "#b45309") for c in w["closing"])))
+            _row(c["label"], f"Closes {when(c)} · likely {c['likely_percent']:g}%, target {c['target']}% · pay by {_day(c['pay_by'])}", f"Pay {money(c['to_target'])}", "#b45309") for c in w["closing"])))
     if w["changes"]:
         parts.append(_section("Regular charges that changed", "".join(
             _row(c["label"], _change_line(c), money(c["amount"]), "#be123c" if c["kind"] == "up" else TEXT) for c in w["changes"])))

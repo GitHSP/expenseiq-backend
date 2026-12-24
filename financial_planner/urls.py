@@ -24,6 +24,7 @@ urlpatterns = [
 
     # ── Hourly pay: planned, expected and actual income ──
     path('pay-hours/',          pay_hours.PayHoursView.as_view(),                name='fp-pay-hours'),
+    path('expected-income/',    pay_hours.ExpectedIncomeView.as_view(),          name='fp-expected-income'),
 
     # ── Emergency Fund ──
     path('emergency-fund/',     views.EmergencyFundView.as_view(),               name='fp-emergency-fund'),

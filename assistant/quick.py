@@ -544,18 +544,18 @@ def limits(user, q, today):
 
 
 def credit_score(user, q, today):
-    from financial_planner.reminders import REPORTED_TARGET, _closing_soon
+    from financial_planner.statement_close import DEFAULT_TARGET, closing_soon
     from financial_planner.models import Debt
     cards = Debt.objects.filter(user=user, is_active=True, credit_limit__gt=0)
     if not cards:
         return "Add your card limits in Planner → Debts and I can show how much of them you're using."
     used = sum((c.current_balance for c in cards), D0)
     limit = sum((c.credit_limit for c in cards), D0)
-    soon = _closing_soon(user, today, days=31)
-    tip = ("\n" + "\n".join(f"• {c['label']}: pay {money(c['to_target'])} before {date.fromisoformat(c['date']):%b %d}"
+    soon = closing_soon(user, today, days=31, target=DEFAULT_TARGET)
+    tip = ("\n" + "\n".join(f"• {c['label']}: pay {money(c['to_target'])} by {date.fromisoformat(c['pay_by']):%b %d}"
                             for c in soon[:3])) if soon else ""
     return (f"You're using {used / limit * 100:.0f}% of your card limits ({money(used)} of {money(limit)}). "
-            f"Under {REPORTED_TARGET * 100:.0f}% usually helps your score. What counts is the balance on each statement date"
+            f"Under {DEFAULT_TARGET}% usually helps your score. What counts is the balance on each statement date"
             + (", so these help most:" if soon else ".") + tip)
 
 

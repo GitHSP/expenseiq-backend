@@ -1646,6 +1646,12 @@ def get_card_status(user, **kwargs):
         s["target_note"] = ("The Planner isn't paying the cards by the target: to_pay_off_this_month and payments are "
                             "what reaching it WOULD take, not planned payments. What's planned: planner_payments; "
                             "where the cards end this month: this_month_end.")
+    from financial_planner.statement_close import closing_soon
+    try:
+        s["statements_closing"] = [{**c, **{k: str(c[k]) for k in ("planned", "new_spending", "to_target")}}
+                                   for c in closing_soon(user, local_now(user).date(), days=31, everything=True)]
+    except Exception:                       # the cards still show without it
+        s["statements_closing"] = []
     return {"ok": True, **s}
 
 
@@ -2329,7 +2335,10 @@ TOOL_SCHEMAS = [
                         "this_month_end: the balance the cards end this month at by the Planner, what's paid and still "
                         "to pay, and the change from last month's statements. "
                         "with_usual_spending: this month and next with the usual card spending added (from each card's last "
-                        "statements): the likely usage, and warnings where it goes over the target."),
+                        "statements): the likely usage, and warnings where it goes over the target. "
+                        "statements_closing: each card's next statement date (an estimate), its likely usage that day (planned "
+                        "payments, interest and usual spending counted), and to_target: how much MORE than planned to pay by "
+                        "pay_by to be at the target when it's reported (0 = on track)."),
         "input_schema": {"type": "object", "properties": {}},
     },
     {
