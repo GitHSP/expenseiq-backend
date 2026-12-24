@@ -283,3 +283,24 @@ class ReviewDismissed(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['user', 'key'], name='unique_review_dismissed')]
+
+
+class TransitTap(models.Model):
+    """One line of a PRESTO card's activity (expenses/transit.py). It's detail only:
+    never counted as an expense, because the card's top-ups already are."""
+    KINDS = [("ride", "Fare or free transfer"), ("tap_on", "Tap on"), ("tap_off", "Tap off"),
+             ("load", "Money loaded"), ("other", "Other")]
+    AGENCIES = [("ttc", "TTC"), ("go", "GO Transit"), ("other", "Other")]
+
+    user     = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='transit_taps')
+    date     = models.DateField()
+    time     = models.TimeField()
+    kind     = models.CharField(max_length=10, choices=KINDS)
+    agency   = models.CharField(max_length=10, choices=AGENCIES)
+    place    = models.CharField(max_length=100, blank=True, default='')
+    amount   = models.DecimalField(max_digits=8, decimal_places=2, default=0)   # charged; negative = given back
+    discount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+
+    class Meta:
+        ordering = ['date', 'time', 'id']
+        constraints = [models.UniqueConstraint(fields=['user', 'date', 'time', 'kind', 'agency'], name='unique_transit_tap')]

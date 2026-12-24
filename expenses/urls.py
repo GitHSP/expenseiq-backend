@@ -1,5 +1,5 @@
 from django.urls import path
-from . import account_views, views
+from . import account_views, transit_views, views
 
 urlpatterns = [
     path('expenses/',          views.ExpenseListCreateView.as_view(),  name='expense-list'),
@@ -23,6 +23,10 @@ urlpatterns = [
     path('statements/rules/',             account_views.RuleListView.as_view(),            name='rule-list'),
     path('statements/rules/<int:pk>/',    account_views.RuleDetailView.as_view(),          name='rule-detail'),
     path('statements/year/',              account_views.YearView.as_view(),                name='statement-year'),
+    path('transit/',                      transit_views.TransitView.as_view(),             name='transit'),
+    path('transit/read/',                 transit_views.TransitReadView.as_view(),         name='transit-read'),
+    path('transit/arrange/',              transit_views.TransitArrangeView.as_view(),      name='transit-arrange'),
+    path('transit/<int:pk>/',             transit_views.TransitTapView.as_view(),          name='transit-tap'),
     path('statements/breakdown/',         account_views.StatementBreakdownView.as_view(),  name='statement-breakdown'),
     path('statements/cards/',             account_views.CardAnalysisView.as_view(),        name='card-analysis'),
     path('statements/summary/',           account_views.MonthlySummaryView.as_view(),      name='monthly-summary'),

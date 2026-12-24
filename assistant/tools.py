@@ -1924,6 +1924,12 @@ def get_year_summary(user, year=None, **kwargs):
     return {"ok": True, **year_summary(user, year)}
 
 
+def get_transit(user, month=None, **kwargs):
+    """Analytics → Transit: a month of PRESTO trips."""
+    from expenses.transit import summary
+    return {"ok": True, **summary(user, month)}
+
+
 def get_card_spending(user, months=6, **kwargs):
     from expenses.card_spending import analysis
     try:
@@ -2070,7 +2076,7 @@ def get_net_worth(user, **kwargs):
 TOOL_HANDLERS = {
     "get_citizenship": get_citizenship, "add_trip": add_trip, "update_trip": update_trip,
     "get_daily_brief": get_daily_brief, "get_whole_picture": get_whole_picture, "get_encouragement": get_encouragement,
-    "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "get_year_summary": get_year_summary, "get_extra_paid": get_extra_paid, "add_extra_payment": add_extra_payment, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
+    "get_credit_score": get_credit_score, "add_credit_score": add_credit_score, "get_before_payday": get_before_payday, "get_card_status": get_card_status, "get_year_summary": get_year_summary, "get_transit": get_transit, "get_extra_paid": get_extra_paid, "add_extra_payment": add_extra_payment, "set_card_usage_plan": set_card_usage_plan, "get_bank_balance": get_bank_balance, "update_bank_balance": update_bank_balance,
     "calculate": calculate,
     "get_exchange_rates": get_exchange_rates,
     "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
@@ -2950,6 +2956,19 @@ TOOL_SCHEMAS = [
         ),
         "input_schema": {"type": "object", "properties": {
             "month": {"type": "string", "description": "YYYY-MM. Default: the newest month with statements."},
+        }},
+    },
+    {
+        "name": "get_transit",
+        "description": (
+            "PRESTO card trips for one month, as on Analytics → Transit (from the screenshots the user added): what TTC "
+            "and GO cost, paid and free trips, the TTC monthly limit (limit: after that many paid trips the rest are free; "
+            "expected and reached_on are estimates), what TTC only would have cost, and trips that just missed a free "
+            "transfer. Use for 'how much is transit costing me', 'how close am I to free TTC rides'. Figures go up to "
+            "last_trip: say so. These trips are never part of expenses (the card's top-ups are): don't add the two together."
+        ),
+        "input_schema": {"type": "object", "properties": {
+            "month": {"type": "string", "description": "YYYY-MM. Default: the newest month with trips."},
         }},
     },
     {
