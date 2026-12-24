@@ -2965,7 +2965,9 @@ TOOL_SCHEMAS = [
             "and GO cost, paid and free trips, the TTC monthly limit (limit: after that many paid trips the rest are free; "
             "expected and reached_on are estimates), what TTC only would have cost, and trips that just missed a free "
             "transfer. Use for 'how much is transit costing me', 'how close am I to free TTC rides'. Figures go up to "
-            "last_trip: say so. These trips are never part of expenses (the card's top-ups are): don't add the two together."
+            "last_trip: say so. These trips are never part of expenses (the card's top-ups are): don't add the two together. "
+            "statements: what the uploaded statements show was paid for transit (top-ups, passes, fares tapped with a bank card); "
+            "that is the real cost, and not_counted is money missing from their expenses (Accounts → Review fixes it)."
         ),
         "input_schema": {"type": "object", "properties": {
             "month": {"type": "string", "description": "YYYY-MM. Default: the newest month with trips."},

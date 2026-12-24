@@ -56,6 +56,18 @@ class ReviewTests(TestCase):
         self.assertEqual((t.kind, t.expense.amount, t.expense.category), ("expense", D("80.00"), "Bills & Utilities"))
         self.assertEqual(analyse(self.user)["not_counted"], [])
 
+    def test_a_purchase_filed_as_a_transfer_is_not_counted(self):
+        a = self.row("Retail Purchase Presto", "10", 5, kind="transfer", category="Transport", expense=False)
+        b = self.row("Debit Purchase Sample Shop", "30", 6, kind="transfer", expense=False)
+        self.row("Internet Transfer", "50", 7, kind="transfer", expense=False)
+        self.row("Retail Purchase Own Wallet", "50", 8, kind="transfer", expense=False)
+        MerchantRule.objects.create(user=self.user, match="own wallet", treat_as="transfer")
+        self.assertEqual([(n["id"], n["why"]) for n in analyse(self.user)["not_counted"]], [(a.id, "purchase"), (b.id, "purchase")])
+        resolve(self.user, "count", ids=[a.id], category="Transport", remember=False)
+        resolve(self.user, "leave", ids=[b.id])
+        self.assertEqual(analyse(self.user)["not_counted"], [])
+        self.assertEqual(Expense.objects.get().amount, D("10"))
+
     def test_one_answer_covers_every_month_and_future(self):
         a = self.row("TIM HORTONS #1234", "3.20", 3)
         b = self.row("TIM HORTONS #5678", "4.10", 17)

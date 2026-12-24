@@ -21,7 +21,7 @@ from decimal import Decimal
 
 from django.db import transaction
 
-from .models import Expense, Income, ReviewDismissed, StatementTransaction
+from .models import Expense, Income, MerchantRule, ReviewDismissed, StatementTransaction
 
 DUP_DAYS = 3
 NOT_COUNTED_DAYS = 5
@@ -86,7 +86,29 @@ def duplicates(user):
 
 
 def not_counted(user):
-    """'Already recorded' rows whose entry is gone: that money isn't counted."""
+    """Money out that isn't counted: 'Already recorded' rows whose entry is gone, and
+    shop purchases an older import took for a transfer (why = "purchase")."""
+    return _entry_gone(user) + _purchases_as_transfers(user)
+
+
+def _purchases_as_transfers(user):
+    from .statement_import import STORE_PURCHASE
+    own = [m.lower() for m in MerchantRule.objects.filter(user=user, treat_as="transfer").values_list("match", flat=True)]
+    seen, out = set(), []
+    for t in (StatementTransaction.objects.filter(user=user, kind="transfer", amount__lt=0, expense__isnull=True, reviewed=False,
+                                                  description__icontains="purchase")
+              .exclude(account__kind="credit_card").select_related("account").order_by("date")):
+        text = f"{t.title} {t.description}".lower()
+        k = (t.date, t.amount, t.description.lower())
+        if k in seen or not STORE_PURCHASE.search(t.description) or any(m in text for m in own):
+            continue                                 # listed already, or the user's own rule says it's their money moving
+        seen.add(k)
+        out.append({"id": t.id, "title": t.title, "date": t.date.isoformat(), "amount": str(-t.amount),
+                    "account": t.account.name, "category": t.category or "Other", "why": "purchase"})
+    return out
+
+
+def _entry_gone(user):
     rows = list(StatementTransaction.objects.filter(user=user, kind="duplicate", amount__lt=0, expense__isnull=True,
                                                     reviewed=False)
                 .exclude(account__kind="credit_card").select_related("account").order_by("date"))
@@ -105,7 +127,7 @@ def not_counted(user):
         if any(abs((d - t.date).days) <= NOT_COUNTED_DAYS for d in have.get(-t.amount, [])):
             continue
         out.append({"id": t.id, "title": t.title, "date": t.date.isoformat(), "amount": str(-t.amount),
-                    "account": t.account.name, "category": t.category or "Other"})
+                    "account": t.account.name, "category": t.category or "Other", "why": "entry_gone"})
     return out
 
 

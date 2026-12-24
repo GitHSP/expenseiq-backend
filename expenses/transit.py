@@ -6,7 +6,10 @@ Analytics → Transit: trips on a PRESTO card, read from screenshots of its acti
 2. arrange: dates. A screenshot scrolled past its date heading starts with trips that have no
    date, so theirs comes from another screenshot (or saved trips) showing the same trips.
    Anything not certain is marked `check`, for the user to confirm.
-3. save_days, then summary: the month's cost, the TTC monthly limit and missed free transfers.
+3. save_rows, then summary: the month's cost, the TTC monthly limit and missed free transfers.
+
+The uploaded statements add what was paid: top-ups, passes, and fares tapped with a bank card
+(statement_charges). No AI, nothing stored: they're found again each time.
 
 Trips are never added to expenses: the card's top-ups are already there.
 """
@@ -245,6 +248,67 @@ def save_rows(user, rows, today):
     return len(new)
 
 
+# ── From the statements ──
+
+TRANSIT = re.compile(r"\bpresto\b|\bttc\b|toronto transit|\bgo transit\b|metrolinx|\bup express\b", re.I)
+TOP_UP = re.compile(r"\b(mobi|autl|autoload|load|reload)\b", re.I)
+PASS_OVER = 100                               # a PRESTO charge above this is a monthly pass
+LOAD_DAYS = 4                                 # a top-up can post a few days later
+
+
+def statement_charges(user):
+    """Transit charges on every uploaded statement, newest first. what: load, pass, fare or refund.
+    counted = False: it isn't in the user's expenses (filed as a transfer, or not saved)."""
+    from collections import Counter
+    from django.db.models import Q
+    from .models import StatementTransaction
+    names = Q()
+    for word in ("presto", "ttc", "toronto transit", "go transit", "metrolinx", "up express"):
+        names |= Q(description__icontains=word)
+    listed, out = Counter(), {}
+    for t in (StatementTransaction.objects.filter(names, user=user).exclude(category="Food & Dining")
+              .select_related("account").order_by("statement_id", "id")):
+        if not TRANSIT.search(t.description):
+            continue
+        # The same charge on two overlapping statements counts once; two alike on one statement are two.
+        same = (t.account_id, t.date, t.amount, t.description.lower())
+        listed[(t.statement_id, same)] += 1
+        paid = -t.amount
+        presto = re.search(r"\bpresto\b", t.description, re.I)
+        what = ("refund" if paid < 0 else "pass" if presto and paid > PASS_OVER
+                else "load" if presto and (TOP_UP.search(t.description) or paid % 5 == 0) else "fare")
+        out.setdefault((same, listed[(t.statement_id, same)]), {
+            "id": t.id, "date": t.date.isoformat(), "what": what, "amount": _m(paid), "account": t.account.name,
+            "counted": t.kind not in ("transfer", "skipped")})
+    return sorted(out.values(), key=lambda c: (c["date"], c["id"]), reverse=True)
+
+
+def _statements(user, month, charges, taps):
+    """The month's transit charges, and each month's total."""
+    from .models import Statement
+    if not charges:
+        return None
+    total = lambda rows: _m(sum((Decimal(c["amount"]) for c in rows), D0))
+    mine = [c for c in charges if c["date"][:7] == month]
+    months = sorted({c["date"][:7] for c in charges})[-12:]
+    # Top-ups seen in the PRESTO app that no statement has yet.
+    left, waiting = [c for c in charges if c["what"] in ("load", "pass")], []
+    for t in (t for t in taps if t.kind == "load"):
+        hit = next((c for c in left if Decimal(c["amount"]) == t.amount
+                    and -1 <= (date.fromisoformat(c["date"]) - t.date).days <= LOAD_DAYS), None)
+        if hit:
+            left.remove(hit)
+        else:
+            waiting.append(t.amount)
+    end = Statement.objects.filter(user=user, transactions__id__in=[c["id"] for c in charges]).order_by("-period_end").first()
+    return {
+        "charges": mine, "total": total(mine), "by_month": [{"month": m, "total": total(c for c in charges if c["date"][:7] == m)} for m in months],
+        **{f: total(c for c in mine if c["what"] == w) for f, w in (("loads", "load"), ("passes", "pass"), ("fares", "fare"))},
+        "not_counted": total(c for c in mine if not c["counted"]), "not_on_statement": _m(sum(waiting, D0)),
+        "up_to": end.period_end.isoformat() if end else None,
+    }
+
+
 # ── 3. The month ──
 
 def ttc_cap(day):
@@ -289,7 +353,9 @@ def _go_minutes(taps):
 def summary(user, month=None, today=None):
     from financial_planner.day_views import local_now
     today = today or local_now(user).date()
-    months = sorted({f"{d:%Y-%m}" for d in TransitTap.objects.filter(user=user).values_list("date", flat=True)}, reverse=True)
+    charges = statement_charges(user)
+    months = sorted({f"{d:%Y-%m}" for d in TransitTap.objects.filter(user=user).values_list("date", flat=True)}
+                    | {c["date"][:7] for c in charges}, reverse=True)
     if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", str(month or "")):
         month = months[0] if months else f"{today:%Y-%m}"
     first = date(int(month[:4]), int(month[5:]), 1)
@@ -337,6 +403,7 @@ def summary(user, month=None, today=None):
         "go": {"rides": len(go), "spent": _m(spent(t for t in trips if t.agency == "go")),
                "minutes": round(sum(minutes) / len(minutes)) if minutes else None},
         "other_spent": _m(spent(t for t in trips if t.agency == "other")),
+        "statements": _statements(user, month, charges, taps),
         "limit": limit, "ttc_only": only, "missed": missed, "missed_total": _m(sum((Decimal(x["amount"]) for x in missed), D0)),
         "by_day": [{"date": d.isoformat(), "spent": _m(spent(rows)),
                     **{a: _m(spent(t for t in rows if t.agency == a)) for a in ("ttc", "go", "other")},

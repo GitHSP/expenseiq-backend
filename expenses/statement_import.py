@@ -389,6 +389,10 @@ MONEY_MOVEMENT = re.compile(
     re.IGNORECASE,
 )
 
+# Paying a shop is never half of a transfer, even when a card payment for the same
+# amount lands that week ("VISA DEBIT RETAIL PURCHASE PRESTO" $10, "PAYMENT THANK YOU" $10).
+STORE_PURCHASE = re.compile(r"\b(retail|pos|debit|visa|interac|contactless|point of sale)\s+purchase\b", re.IGNORECASE)
+
 TRANSFER_WINDOW_DAYS = 3
 
 
@@ -443,7 +447,7 @@ def build_preview(user, files):
 
     options = {}
     for i, a in enumerate(flat):
-        if not a["out"]:
+        if not a["out"] or STORE_PURCHASE.search(a["description"]):
             continue
         options[i] = [
             (abs((a["date"] - flat[j]["date"]).days), j)
@@ -484,7 +488,7 @@ def build_preview(user, files):
                 "date":  other["date"].isoformat(),
                 "title": clean_title(other["description"]),
             }
-        elif MONEY_MOVEMENT.search(r["description"]):
+        elif MONEY_MOVEMENT.search(r["description"]) and not (r["out"] and STORE_PURCHASE.search(r["description"])):
             # The other half may have been imported earlier as a normal
             # expense/income — e.g. last week's Simplii "e-transfer sent".
             opposite = "income" if r["out"] else "expense"

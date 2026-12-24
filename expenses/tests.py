@@ -236,6 +236,13 @@ class TransferMatchingTests(TestCase):
         self.assertIsNone(rows["Refund Pizza"]["transfer_match"])
         self.assertIsNone(rows["Loblaws"]["transfer_match"])
 
+    def test_a_shop_purchase_is_not_half_of_a_card_payment(self):
+        bank = "Date,Description,Amount\n2026-10-05,VISA DEBIT RETAIL PURCHASE PRESTO MOBI/AAA,-10\n2026-10-06,PAYMENT VISA,-10\n"
+        card = "Date,Description,Amount\n2026-10-06,PAYMENT THANK YOU,10\n2026-10-07,LOBLAWS,-30\n"
+        rows = {r["raw_description"]: r for r in self.preview(("bank.csv", bank), ("card.csv", card)).data["rows"]}
+        self.assertIsNone(rows["VISA DEBIT RETAIL PURCHASE PRESTO MOBI/AAA"]["transfer_match"])
+        self.assertEqual(rows["PAYMENT VISA"]["transfer_match"]["row"], rows["PAYMENT THANK YOU"]["id"])
+
     def test_single_file_is_never_self_paired(self):
         csv_text = "Date,Description,Amount\n2026-10-06,TRANSFER OUT,-100\n2026-10-06,TRANSFER IN,100\n"
         rows = self.preview(("one.csv", csv_text)).data["rows"]

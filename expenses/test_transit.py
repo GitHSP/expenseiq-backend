@@ -9,7 +9,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from . import transit
-from .models import Expense, TransitTap
+from .models import Account, Expense, Statement, StatementTransaction, TransitTap
 
 TODAY = date(2026, 12, 24)
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 20
@@ -152,6 +152,35 @@ class TransitTests(TestCase):
         self.assertEqual([(m["date"], m["from"], m["minutes_late"]) for m in s["missed"]],
                          [("2026-12-01", "ttc", 10), ("2026-12-02", "go", 23)])
         self.assertEqual(s["missed_total"], "6.60")
+
+    # ── statements ──
+    def statement(self, *rows, n=1, end=30):
+        acc, _ = Account.objects.get_or_create(user=self.user, name="Chequing", defaults={"kind": "chequing"})
+        st = Statement.objects.create(user=self.user, account=acc, filename=f"{n}.pdf", period_start=date(2026, 11, 1),
+                                      period_end=date(2026, 11, end))
+        for d, text, amount, *kind in rows:
+            StatementTransaction.objects.create(user=self.user, statement=st, account=acc, date=date(2026, 11, d), description=text,
+                                                title=text.title(), amount=D(amount), kind=kind[0] if kind else "expense", category="Transport")
+
+    def test_what_the_statements_paid(self):
+        same = (5, "VISA DEBIT RETAIL PURCHASE PRESTO MOBI/AAA 1", "-20")
+        self.statement((1, "VISA DEBIT RETAIL PURCHASE PRESTO MOBI/BBB 2", "-156"), same, (9, "PRESTO", "-3.30"), (9, "PRESTO", "-3.30"),
+                       (12, "RETAIL PURCHASE PRESTO MOBI/CCC 3", "-10", "transfer"), (13, "PRESTO REFUND", "3.30"),
+                       (14, "GO TRANSIT UNION", "-8.10"), (15, "PRESTONE AUTO PARTS", "-40"))
+        self.statement(same, n=2, end=29)                                           # an overlapping statement
+        self.tap(date(2026, 11, 4), "09:00", "load", "other", "20")
+        self.tap(date(2026, 11, 28), "09:00", "load", "other", "30")
+        s = transit.summary(self.user, None, TODAY)
+        st = s["statements"]
+        self.assertEqual((s["month"], len(st["charges"])), ("2026-11", 7))
+        self.assertEqual((st["passes"], st["loads"], st["fares"], st["total"]), ("156.00", "30.00", "14.70", "197.40"))
+        self.assertEqual((st["not_counted"], st["not_on_statement"], st["up_to"]), ("10.00", "30.00", "2026-11-30"))
+        self.assertEqual(st["by_month"], [{"month": "2026-11", "total": "197.40"}])
+        self.assertEqual(s["by_day"], [])                                           # charges aren't trips
+
+    def test_statements_without_transit(self):
+        self.statement((1, "GROCERIES", "-20"))
+        self.assertIsNone(transit.summary(self.user, None, TODAY)["statements"])
 
     def test_empty_and_aurora(self):
         s = transit.summary(self.user, "bad", TODAY)
