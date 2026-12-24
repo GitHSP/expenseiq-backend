@@ -468,6 +468,36 @@ class DoubleMinimumsTests(TestCase):
         self.assertEqual(self.client.get("/api/fp/compare-plans/").data["plans"], [])
         self.assertIn(APIClient().get("/api/fp/compare-plans/").status_code, (401, 403))
 
+    def test_reading_once_gives_the_same_months_with_few_lookups(self):
+        from contextlib import nullcontext
+        from unittest import mock
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from . import double_path
+        from .models import HourlyPay, MonthChange, PayWeek
+        today = timezone.localdate()
+        y, m = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+        pay = RecurringItem.objects.create(user=self.user, label="Side pay", amount=200, category="income",
+                                           frequency="biweekly", anchor_date=today)
+        HourlyPay.objects.create(user=self.user, recurring_item=pay, net_per_hour=20, source="expected")
+        PayWeek.objects.create(user=self.user, recurring_item=pay, week_start=date(y, m, 10), hours=30)
+        RecurringItem.objects.create(user=self.user, label="Car", amount=200, category="fixed_expense", due_day=9,
+                                     debt=Debt.objects.get(name="Car Loan"))
+        UsageTarget.objects.create(user=self.user, month=date(y, m, 1), target=35)
+        MonthChange.objects.create(user=self.user, year=y, month=m, kind="cards_minimum")
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double", "double_base": 100}, format="json")
+        self.items()
+        with mock.patch.object(double_path, "reading_once", nullcontext):
+            slow = double_path.compare(self.user, today)
+            slow_path = double_path.planner_path(self.user, today, 50, 100)
+        with CaptureQueriesContext(connection) as q:
+            fast = double_path.compare(self.user, today)
+        self.assertEqual(fast, slow)
+        self.assertEqual(double_path.planner_path(self.user, today, 50, 100), slow_path)
+        self.assertLess(len(q), 60)                                                # however many months it takes
+        from .once import looking_ahead
+        self.assertFalse(looking_ahead())
+
     def test_what_if_and_picked_debts_on_double_minimums(self):
         self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
         o = self.client.get("/api/fp/outlook/?whatif_extra=200&whatif_lump=300").data

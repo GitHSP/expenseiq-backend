@@ -10,6 +10,8 @@ is the debt's own payment, how much is doubling it, and how much is the leftover
 from datetime import date
 from decimal import Decimal
 
+from .once import reading_once
+
 D0 = Decimal("0.00")
 MAX_MONTHS = 240           # 20 years; also stops sooner when the debts aren't coming down
 
@@ -33,6 +35,11 @@ def _spread(user, desired, balances, paid, extra):
 
 
 def planner_path(user, today, extra=0, lump=0):
+    with reading_once():
+        return _path(user, today, extra, lump)
+
+
+def _path(user, today, extra, lump):
     from .models import Debt
     from .services import _desired_items, projected_balances
 
@@ -98,6 +105,11 @@ def planner_path(user, today, extra=0, lump=0):
 def compare(user, today, debt_ids=None):
     """Each way of paying the cards, run through the Planner month by month, side by
     side. Only looks: the user's own plan and payments aren't touched."""
+    with reading_once():                     # all the plans share what they read
+        return _compare(user, today, debt_ids)
+
+
+def _compare(user, today, debt_ids):
     from .models import Debt
     from .outlook import _when
     from .usage_plan import get_strategy, leftover_debt, target_for, trying

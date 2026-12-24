@@ -12,6 +12,8 @@ from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from django.conf import settings
 from django.db import models
 
+from .once import looking_ahead, once
+
 
 class UsageTarget(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="usage_targets")
@@ -47,7 +49,7 @@ class CardStrategy(models.Model):
 
 def get_rule(user):
     """The user's usage rule (start, step, floor, from), or None."""
-    cs = CardStrategy.objects.filter(user=user).first()
+    cs = once(("rule", user.pk), lambda: CardStrategy.objects.filter(user=user).first())
     return cs if cs and cs.rule_start and cs.rule_from else None
 
 
@@ -61,7 +63,11 @@ def rule_value(rule, first):
 
 def target_for(user, first):
     """That month's usage target: one set by hand for the month, else the rule's, else None."""
-    row = UsageTarget.objects.filter(user=user, month=first).values_list("target", flat=True).first()
+    if looking_ahead():
+        row = once(("targets", user.pk), lambda: dict(
+            UsageTarget.objects.filter(user=user).values_list("month", "target"))).get(first)
+    else:
+        row = UsageTarget.objects.filter(user=user, month=first).values_list("target", flat=True).first()
     if row is not None:
         return row
     rule = get_rule(user)
@@ -128,12 +134,13 @@ def trying(mode):
 def get_strategy(user):
     if _trying.get():
         return _trying.get()
-    return CardStrategy.objects.filter(user=user).values_list("mode", flat=True).first() or "avalanche"
+    return once(("strategy", user.pk), lambda: CardStrategy.objects.filter(user=user)
+                .values_list("mode", flat=True).first()) or "avalanche"
 
 
 def double_base(user):
     """The least a card pays on double minimums (CAD)."""
-    v = CardStrategy.objects.filter(user=user).values_list("double_base", flat=True).first()
+    v = once(("double base", user.pk), lambda: CardStrategy.objects.filter(user=user).values_list("double_base", flat=True).first())
     return Decimal("100.00") if v is None else v
 
 
@@ -148,6 +155,10 @@ def leftover_choices(user):
 def leftover_debt(user):
     """Where the leftover goes on double minimums: the debt the user picked, else the
     highest-rate debt that isn't a card (with interest). None if there's none."""
+    return once(("leftover to", user.pk), lambda: _leftover_debt(user))
+
+
+def _leftover_debt(user):
     cs = CardStrategy.objects.filter(user=user).select_related("leftover_debt").first()
     picked = cs.leftover_debt if cs else None
     if picked and picked.is_active and picked.current_balance > 0:
@@ -240,7 +251,7 @@ def usage_extras(user, year, month, planned, balances=None):
     target = target_for(user, first)
     if target is None:
         return None
-    cards = list(Debt.objects.filter(user=user, debt_type="credit_card", is_active=True))
+    cards = once(("cards", user.pk), lambda: list(Debt.objects.filter(user=user, debt_type="credit_card", is_active=True)))
     if balances is not None:
         for c in cards:
             c.current_balance = balances.get(c.id, c.current_balance)      # in memory only
@@ -553,11 +564,14 @@ def statement_floor(debt, today=None, interest_in_balance=False):
     rate when it shows none). interest_in_balance: a projected balance that
     already has the month's interest in it (next month's preview)."""
     from expenses.models import Statement
-    st = (Statement.objects.filter(account__debt=debt, new_balance__isnull=False)
-          .order_by("-period_end", "-id").first())
+
+    def read():
+        st = (Statement.objects.filter(account__debt=debt, new_balance__isnull=False)
+              .order_by("-period_end", "-id").first())
+        return st, last_interest(st) if st else None
+    st, charged = once(("last statement", debt.pk), read)
     if not st:
         return None
-    charged = last_interest(st)
     rate_interest = (debt.current_balance * debt.annual_interest_rate / 1200).quantize(Decimal("0.01"))
     if interest_in_balance:
         # A later month: the statement printed before it will show about the

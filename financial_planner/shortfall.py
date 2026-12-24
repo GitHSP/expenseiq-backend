@@ -29,8 +29,11 @@ def _money(v):
 
 def _changes_for(user, year, month):
     from .models import MonthChange
-    saved = [{"kind": c.kind, "recurring_item_id": c.recurring_item_id, "day": c.day}
-             for c in MonthChange.objects.filter(user=user, year=year, month=month)]
+    from .once import looking_ahead, once
+    rows = ([c for c in once(("month changes", user.pk), lambda: list(MonthChange.objects.filter(user=user)))
+             if (c.year, c.month) == (year, month)] if looking_ahead()
+            else MonthChange.objects.filter(user=user, year=year, month=month))
+    saved = [{"kind": c.kind, "recurring_item_id": c.recurring_item_id, "day": c.day} for c in rows]
     return saved + [c for c in TRYING.get() if (c["year"], c["month"]) == (year, month)]
 
 

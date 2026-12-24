@@ -55,6 +55,11 @@ class PayWeek(models.Model):
 
 def load(user, expected_only=False):
     """{recurring item id: (HourlyPay, {week start: hours})}"""
+    from .once import once
+    return once(("hours", user.pk, expected_only), lambda: _load(user, expected_only))
+
+
+def _load(user, expected_only):
     rows = HourlyPay.objects.filter(user=user)
     if expected_only:
         rows = rows.filter(source="expected")

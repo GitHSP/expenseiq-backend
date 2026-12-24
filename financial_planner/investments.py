@@ -544,7 +544,9 @@ def fund_is_linked(user):
     """True when RDs/FDs make up the emergency fund (their deposits already are
     the contribution, so no separate "Emergency savings" transfer is planned)."""
     from .models import Investment
-    return Investment.objects.filter(user=user, is_active=True, in_emergency_fund=True).exists()
+    from .once import once
+    return once(("fund linked", user.pk), lambda: Investment.objects.filter(
+        user=user, is_active=True, in_emergency_fund=True).exists())
 
 
 def savings_overview(user, today=None):

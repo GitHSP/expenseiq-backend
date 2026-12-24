@@ -256,10 +256,8 @@ def _planned_items(user, year=None, month=None, balances=None):
 
     desired = []
 
-    try:
-        fund = EmergencyFund.objects.get(user=user)
-    except EmergencyFund.DoesNotExist:
-        fund = None
+    from .once import looking_ahead, once
+    fund = once(("fund", user.pk), lambda: EmergencyFund.objects.filter(user=user).first())
     from .investments import fund_is_linked
     if fund and not fund.is_funded and fund.monthly_contribution > 0 and not fund_is_linked(user):
         desired.append((("savings",), dict(
@@ -271,8 +269,9 @@ def _planned_items(user, year=None, month=None, balances=None):
     from .pay_hours import load, pay_for
     hourly = load(user, expected_only=True)      # incomes planned from the hours typed in
     paid_by_recurring = set()      # debts whose payment is a recurring item
-    for rec in RecurringItem.objects.filter(user=user, is_active=True).select_related("debt").prefetch_related("investments"):
-        ends = recurring_end(rec)
+    for rec in once(("recurring", user.pk), lambda: list(
+            RecurringItem.objects.filter(user=user, is_active=True).select_related("debt").prefetch_related("investments"))):
+        ends = once(("ends", rec.pk), lambda: recurring_end(rec))
         if ends and year and month and (year, month) > (ends.year, ends.month):
             continue                                       # ended: nothing more to pay
         common = dict(amount=rec.amount, original_amount=rec.original_amount,
@@ -317,8 +316,8 @@ def _planned_items(user, year=None, month=None, balances=None):
         label = f"{rec.label} (estimate)" if rec.frequency == "varies" else rec.label
         desired.append((("recurring", rec.id), dict(label=label, due_day=due_day, **common)))
 
-    debts = [d for d in (projected(d) for d in Debt.objects.filter(user=user, is_active=True, current_balance__gt=0)
-                                                       .order_by("avalanche_order"))
+    debts = [d for d in (projected(d) for d in once(("owed", user.pk), lambda: list(
+                 Debt.objects.filter(user=user, is_active=True, current_balance__gt=0).order_by("avalanche_order"))))
              if d.current_balance > 0]
     for debt in debts:
         if debt.id in paid_by_recurring:
@@ -386,9 +385,11 @@ def _planned_items(user, year=None, month=None, balances=None):
     # change), so what's left over counts what was really paid, not what the plan
     # would ask for now (e.g. after switching how the cards are paid mid-month).
     ticked_elsewhere = Decimal("0.00")
-    if year and month:
-        from .models import ChecklistItem
-        paid = {}
+    paid = {}
+    from .models import ChecklistItem
+    if year and month and (not looking_ahead() or (year, month) in once(("ticked months", user.pk), lambda: set(
+            ChecklistItem.objects.filter(monthly_plan__user=user, is_completed=True)
+            .values_list("monthly_plan__year", "monthly_plan__month")))):
         for it in ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=year,
                                                monthly_plan__month=month, is_completed=True).exclude(category="income"):
             key = _generated_key(it)
@@ -547,8 +548,9 @@ def extra_paycheques(user, desired, main_only=False):
     biggest single amount, as Cash flow's paydays), not a small side income's."""
     from .models import RecurringItem
     from .outlook import PAY_PER_MONTH
-    regular = dict(RecurringItem.objects.filter(user=user, category="income", frequency__in=PAY_PER_MONTH)
-                   .values_list("id", "frequency"))
+    from .once import once
+    regular = once(("regular pay", user.pk), lambda: dict(
+        RecurringItem.objects.filter(user=user, category="income", frequency__in=PAY_PER_MONTH).values_list("id", "frequency")))
     if main_only:
         pays = [(f["amount"], rest[0]) for (kind, *rest), f in desired
                 if kind == "recurring" and f["category"] == "income" and rest]
