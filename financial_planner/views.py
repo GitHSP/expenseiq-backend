@@ -604,6 +604,17 @@ class CashFlowView(APIView):
         return Response(build_cashflow(request.user, days=days, balance=balance, start=start, end=end, keep=keep))
 
 
+class ComparePlansView(APIView):
+    """GET /api/fp/compare-plans/?debts=1,2 - when each way of paying the cards
+    finishes the debts. Only looks: nothing is switched."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .double_path import compare
+        chosen = {int(x) for x in request.query_params.get("debts", "").split(",") if x.strip().isdigit()}
+        return Response(compare(request.user, timezone.localdate(), chosen or None))
+
+
 class OutlookView(APIView):
     """GET /api/fp/outlook/?target_months=36&budget=800&debts=1,2 - debt-free dates,
     what a target date takes, and what could help next. budget (a month, in CAD,

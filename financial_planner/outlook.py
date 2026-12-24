@@ -10,7 +10,8 @@ rules, month by month; they're estimates, not financial advice.
              statements' average) less average spending. Minimums come first, what's
              left goes to the highest rate, and a finished debt's payment moves on.
   planner  - the same, with the Planner's bills (recurring payments and fund
-             savings) in place of what statements show was spent.
+             savings) in place of what statements show was spent. On double
+             minimums: the Planner's own months instead (double_path.py).
   pace     - the same, with the amount the user enters (or the pay figure).
   goal     - the lowest fixed amount that finishes by the target date.
   whatif   - the Planner's amount (or the user's own) plus an extra amount a
@@ -232,6 +233,7 @@ def _scenario(result, debts, today, budget=None, targets=UTILIZATION_TARGETS):
     # What each debt needs this month: its minimum, or for a card, the interest plus
     # at least $10 off the balance (a card with no minimum set still needs paying).
     due = result.get("first_min") or {}
+    parts = result.get("parts")                  # double minimums: doubling a card's payment isn't "extra"
     return {**_when(months, today),
             "interest": round(result["interest"], 2) if months else None,
             "budget": budget,
@@ -241,7 +243,8 @@ def _scenario(result, debts, today, budget=None, targets=UTILIZATION_TARGETS):
                 # Only money above what the debt needs counts as extra, so the extra
                 # goes where the plan says: the first debt in the payoff order.
                 "minimum": round(pay_now if budget is None else min(due.get(d["id"], d["pays"]), pay_now), 2),
-                "extra": round(0 if budget is None else max(pay_now - due.get(d["id"], d["pays"]), 0), 2),
+                "extra": round(parts[d["id"]]["extra"] if parts else
+                               0 if budget is None else max(pay_now - due.get(d["id"], d["pays"]), 0), 2),
                 "interest": round(result["interest_by"][d["id"]], 2) if months else None,
                 **_when(result["finish"].get(d["id"]), today),
             } for d, pay_now in ((d, paid.get(d["id"], 0)) for d in debts)},
@@ -364,6 +367,10 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
     minimum = simulate(debts, track=True)
     on_pay = simulate(debts, budget=pay_budget, track=True)
     on_planner = simulate(debts, budget=planner_budget, track=True)
+    double = _double(user, debts, today)
+    if double:                                   # what the Planner really asks for, not highest rate first
+        on_planner = double["path"]
+        planner_budget = sum(on_planner["first_pay"].values())
     pace = simulate(debts, budget=pace_budget, track=True)
     more = simulate(debts, budget=pace_budget + 100)
     # Never below the minimums, even when a far-off date would allow less.
@@ -379,7 +386,12 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
     if whatif_extra or whatif_lump:
         base_key, base_budget = ("pace", pace_budget) if budget is not None else ("planner", planner_budget)
         lumped = with_lump(debts, whatif_lump)
-        run = simulate(lumped, budget=base_budget + whatif_extra, track=True)
+        if double and base_key == "planner":
+            from .double_path import only, planner_path
+            lumped = debts
+            run = only(planner_path(user, today, whatif_extra, whatif_lump), {d["id"] for d in debts})
+        else:
+            run = simulate(lumped, budget=base_budget + whatif_extra, track=True)
         whatif = {"base": base_key, "extra": round(whatif_extra, 2), "lump": round(whatif_lump, 2),
                   **_scenario(run, lumped, today, round(base_budget + whatif_extra, 2), targets=targets)}
 
@@ -412,6 +424,8 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
                       "pace": _scenario(pace, debts, today, round(pace_budget, 2), targets=targets),
                       "goal": _scenario(goal, debts, today, goal_budget, targets=targets)},
         "whatif": whatif,
+        # On double minimums: how next month's payment on each debt is made up, and where the leftover goes.
+        "double": double["info"] if double else None,
         "goal": {"target_months": target_months, "target_date": add_months(today, target_months).isoformat(),
                  "budget": goal_budget, "income_needed": round(income_needed, 2),
                  "income_gap": round(income_needed - pay, 2),
@@ -431,6 +445,19 @@ def build_outlook(user, target_months=36, budget=None, today=None, debt_ids=None
         # card plan (the same months as the Debt plan screen and Aurora), not the estimate above.
         "planner_utilization": _planner_utilization(user, all_debts, today, targets),
     }
+
+
+def _double(user, debts, today):
+    """The Planner's own months when it pays double minimums; None otherwise."""
+    from .usage_plan import double_base, get_strategy, leftover_debt
+    if not debts or get_strategy(user) != "double":
+        return None
+    from .double_path import only, planner_path
+    path = only(planner_path(user, today), {d["id"] for d in debts})
+    to = leftover_debt(user)
+    return {"path": path, "info": {
+        "base": float(double_base(user)), "leftover_to": to.name if to else None,
+        "parts": {str(i): {k: round(v, 2) for k, v in p.items()} for i, p in path["parts"].items()}}}
 
 
 def _planner_utilization(user, debts, today, targets):

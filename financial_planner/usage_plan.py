@@ -4,6 +4,8 @@ February 80%"), and where the credit cards stand against it today: each
 card's balance, limit and usage, all cards together, and how much has to
 come off the cards to be under this month's target.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 
@@ -109,7 +111,23 @@ def clear_rule(user):
     CardStrategy.objects.filter(user=user).update(rule_start=None, rule_step=None, rule_floor=None, rule_from=None)
 
 
+_trying = ContextVar("card_strategy_being_tried", default=None)
+
+
+@contextmanager
+def trying(mode):
+    """Read the Planner as if `mode` were picked, for this request only: nothing is
+    saved. Only for reading months ahead (double_path.compare)."""
+    token = _trying.set(mode)
+    try:
+        yield
+    finally:
+        _trying.reset(token)
+
+
 def get_strategy(user):
+    if _trying.get():
+        return _trying.get()
     return CardStrategy.objects.filter(user=user).values_list("mode", flat=True).first() or "avalanche"
 
 

@@ -411,6 +411,90 @@ class DoubleMinimumsTests(TestCase):
         # 1000 - 50 - 30 - 150 - 50 - 200 = 520 left over, all to the loan on top of its 150.
         self.assertEqual(items["Study Loan"], Decimal("670.00"))
 
+    def test_the_debt_plan_shows_the_planners_own_payments(self):
+        from .outlook import build_outlook
+        from .services import preview_next_month
+        self.assertIsNone(build_outlook(self.user)["double"])                      # another plan: as before
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        o = self.client.get("/api/fp/outlook/").data
+        rows = o["scenarios"]["planner"]["debts"]
+        planned = preview_next_month(self.user)["per_debt"]
+        for d in Debt.objects.filter(user=self.user):
+            self.assertAlmostEqual(rows[str(d.id)]["payment"], float(planned.get(d.id, 0)), places=2, msg=d.name)
+        card, loan = Debt.objects.get(name="Store Card"), self.loan
+        # Twice 25: the second 25 is the doubling, not extra.
+        self.assertEqual(o["double"]["parts"][str(card.id)], {"minimum": 25.0, "doubling": 25.0, "extra": 0.0})
+        self.assertEqual((rows[str(card.id)]["minimum"], rows[str(card.id)]["extra"]), (25.0, 0))
+        self.assertEqual(rows[str(loan.id)]["minimum"], 150.0)
+        self.assertGreater(rows[str(loan.id)]["extra"], 0)
+        self.assertEqual(o["double"]["leftover_to"], "Study Loan")
+        s = o["scenarios"]["planner"]
+        self.assertTrue(s["months"])
+        self.assertEqual(s["months"], max(r["months"] for r in rows.values()))
+        self.assertAlmostEqual(s["budget"], sum(r["payment"] for r in rows.values()), places=2)
+
+    def test_comparing_plans_matches_each_plan_and_changes_nothing(self):
+        from .outlook import build_outlook
+        from .services import preview_next_month
+        from .usage_plan import get_strategy, trying
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        before, targets = self.items(), UsageTarget.objects.count()
+        r = self.client.get("/api/fp/compare-plans/").data
+        self.assertEqual((get_strategy(self.user), r["current"]), ("double", "double"))
+        self.assertEqual((self.items(), UsageTarget.objects.count()), (before, targets))
+        rows = {p["id"]: p for p in r["plans"]}
+        self.assertEqual(list(rows), ["avalanche", "double"])                      # no card targets set: no usage row
+        self.assertEqual([p["id"] for p in r["plans"] if p["current"]], ["double"])
+        shown = build_outlook(self.user)["scenarios"]["planner"]                   # the same date as the plan above it
+        self.assertEqual((rows["double"]["date"], rows["double"]["interest"]), (shown["date"], shown["interest"]))
+        # The same as the Planner's own next month on that plan (both from this month's payments as they stand).
+        with trying("avalanche"):
+            nxt = sum(preview_next_month(self.user)["per_debt"].values())
+        self.assertEqual(get_strategy(self.user), "double")
+        self.assertAlmostEqual(rows["avalanche"]["payment"], float(nxt), places=2)
+        self.assertLessEqual(rows["avalanche"]["interest"], rows["double"]["interest"])
+
+    def test_comparing_plans_with_targets_picked_debts_and_nothing_owed(self):
+        for i in range(1, 4):
+            t = timezone.localdate()
+            UsageTarget.objects.update_or_create(user=self.user, defaults={"target": 40}, month=date(
+                t.year + (t.month + i - 1) // 12, (t.month + i - 1) % 12 + 1, 1))
+        r = self.client.get("/api/fp/compare-plans/").data
+        self.assertEqual([p["id"] for p in r["plans"]], ["avalanche", "usage", "double"])
+        card = Debt.objects.get(name="Store Card")
+        one = self.client.get(f"/api/fp/compare-plans/?debts={card.id}").data
+        self.assertLess(one["plans"][-1]["payment"], r["plans"][-1]["payment"])
+        Debt.objects.filter(user=self.user).update(current_balance=0)
+        self.assertEqual(self.client.get("/api/fp/compare-plans/").data["plans"], [])
+        self.assertIn(APIClient().get("/api/fp/compare-plans/").status_code, (401, 403))
+
+    def test_what_if_and_picked_debts_on_double_minimums(self):
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        o = self.client.get("/api/fp/outlook/?whatif_extra=200&whatif_lump=300").data
+        base, w = o["scenarios"]["planner"], o["whatif"]
+        self.assertEqual(w["base"], "planner")
+        self.assertLessEqual(w["months"], base["months"])
+        self.assertLess(w["interest"], base["interest"])
+        card = Debt.objects.get(name="Store Card")
+        one = self.client.get(f"/api/fp/outlook/?debts={card.id}").data
+        self.assertEqual(one["scenarios"]["planner"]["months"], base["debts"][str(card.id)]["months"])
+        self.assertEqual(list(one["double"]["parts"]), [str(card.id)])
+
+    def test_double_minimums_that_never_finish(self):
+        Debt.objects.filter(name="Store Card").update(current_balance=50000, minimum_payment=10)
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        s = self.client.get("/api/fp/outlook/").data["scenarios"]["planner"]
+        self.assertIsNone(s["months"])
+
+    def test_aurora_says_where_the_extra_goes_on_double_minimums(self):
+        from assistant.quick import debt_free, extra
+        self.client.put("/api/fp/usage-plan/", {"strategy": "double"}, format="json")
+        text = extra(self.user, "", timezone.localdate())
+        self.assertIn("double minimums", text)
+        self.assertIn("Study Loan", text)
+        self.assertNotIn("Highest rate first", text)
+        self.assertIn("double minimums", debt_free(self.user, "", timezone.localdate()))
+
     def test_pick_another_debt_for_the_leftover(self):
         car = Debt.objects.get(name="Car Loan")
         r = self.client.put("/api/fp/usage-plan/", {"strategy": "double", "leftover_debt": car.id}, format="json")

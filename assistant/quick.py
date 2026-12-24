@@ -341,6 +341,9 @@ def debt_free(user, q, today):
     span = " ".join(p for p in (f"{y} year{'s' * (y != 1)}" if y else "", f"{m} month{'s' * (m != 1)}" if m else "") if p)
     text = (f"By your Planner, you're debt-free by {when:%B %Y}: {span} from now, paying {money(s['budget'])} a month "
             f"toward {money(o['total_debt'])} of debt, with about {money(s['interest'])} more in interest.")
+    if o.get("double"):
+        text += (" That's your double minimums plan: the payment is next month's and changes as debts finish"
+                 + (f", with what's left over going to {o['double']['leftover_to']}." if o["double"]["leftover_to"] else "."))
     from .debt_plan import realistic
     r = realistic(user, today, o)
     if r:
@@ -440,6 +443,14 @@ def extra(user, q, today):
     s = o["scenarios"]["planner"]
     rows = sorted(((d["name"], v["extra"]) for d in o["debts"] for k, v in s["debts"].items()
                    if str(d["id"]) == k and v["extra"] >= 1), key=lambda r: -r[1])
+    if o.get("double"):
+        # On double minimums the leftover goes to the debt they picked, not the highest rate.
+        to = o["double"]["leftover_to"]
+        if rows:
+            return ("You're on double minimums: every card pays twice its minimum, and next month's extra goes to "
+                    + ", then ".join(f"{n} ({money(v)})" for n, v in rows) + ".")
+        return ("You're on double minimums. Next month's plan has nothing left over after the cards' double payments"
+                + (f"; when there is, it goes to {to}." if to else "."))
     if not rows:
         top = max(o["debts"], key=lambda d: d["rate"])
         return (f"Your Planner has nothing extra after the minimums right now. When you do, put it on {top['name']} "
