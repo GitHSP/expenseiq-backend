@@ -155,6 +155,13 @@ CLAIMS_CHANGE = re.compile(
     r"\bhave been (deleted|removed|cleared|added|updated)\b",
     re.IGNORECASE,
 )
+# "If I changed the $60 to $100…" weighs a change; it doesn't claim one.
+WEIGHING = re.compile(r"\b(if|suppose|say|what-if|imagine|assuming)\b[^.!?\n]*$", re.IGNORECASE)
+
+
+def claims_change(text):
+    """True when a reply says something was changed (a what-if doesn't count)."""
+    return any(not WEIGHING.search(text[:m.start()]) for m in CLAIMS_CHANGE.finditer(text))
 
 
 PRO_MODEL = "claude-sonnet-5-5"          # Aurora Pro: the user picks it per message
@@ -274,6 +281,7 @@ class ChatView(APIView):
         failures = []   # changes a tool refused, so the reply can't claim them
         known = _amounts(last_user_message)    # amounts the reply may state: from tools this reply, or the user
         checked = 0                            # automatic re-asks so far
+        claim_checked = False                  # asked once about a change that didn't happen
 
         # Stop: the app sends an id with each request, and POSTs it to chat/stop/ when
         # the user presses Stop. Checked before every step, so nothing more is done.
@@ -340,7 +348,17 @@ class ChatView(APIView):
                         # Still there after two tries: leave out the lines that state them,
                         # so only exact figures are shown.
                         reply_text = drop_unverified(reply_text, bad)
-                    if not actions and CLAIMS_CHANGE.search(reply_text):
+                    if not actions and not failures and not claim_checked and claims_change(reply_text):
+                        # It may only be loosely worded (a what-if, or something done earlier):
+                        # one chance to answer the question without claiming a change.
+                        claim_checked = True
+                        messages.append({"role": "user", "content": (
+                            "[Automatic check, not from the user] Your reply reads as if you changed something, but no "
+                            "tool changed anything in this reply. If the user asked for a change, call the tool for it "
+                            "now, following the usual rules about asking first. Otherwise rewrite your whole reply so it "
+                            "answers their message without saying that you changed, set, added or moved anything.")})
+                        continue
+                    if not actions and claims_change(reply_text):
                         # The model claimed a change that didn't happen. Don't
                         # show that claim — say plainly what happened instead.
                         reply_text = (

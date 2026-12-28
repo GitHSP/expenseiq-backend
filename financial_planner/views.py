@@ -168,6 +168,8 @@ class EmergencyFundView(APIView):
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         serializer.save()
+        if "bonus_limit" in data:
+            sync_current_month(request.user)
         return Response(self._out(request.user))
 
 

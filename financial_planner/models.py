@@ -107,6 +107,10 @@ class EmergencyFund(models.Model):
     current_balance = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
     target_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1000.00"))
     monthly_contribution = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("100.00"))
+    # The most of each bonus paycheque (the third in a month) that goes to the fund; the
+    # rest stays in the bank. Empty: all of it, as far as the month allows.
+    bonus_limit = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True,
+                                      validators=[MinValueValidator(Decimal("0"))])
 
     updated_at = models.DateTimeField(auto_now=True)
 

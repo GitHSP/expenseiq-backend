@@ -87,7 +87,7 @@ class EmergencyFundSerializer(serializers.ModelSerializer):
         model  = EmergencyFund
         fields = [
             'id', 'current_balance', 'target_amount',
-            'monthly_contribution', 'updated_at',
+            'monthly_contribution', 'bonus_limit', 'updated_at',
             # computed
             'is_funded', 'progress_percent',
         ]

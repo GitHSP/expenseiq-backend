@@ -364,6 +364,7 @@ def _planned_items(user, year=None, month=None, balances=None):
 
     # A bonus paycheque (the third biweekly one) goes to the emergency fund on its
     # payday until the fund is full; then it's part of what's left over, as before.
+    kept = Decimal("0.00")                 # of the bonus, what the user keeps in the bank (bonus_limit)
     if fund and year and month:
         room = max(fund.target_amount - fund.current_balance, Decimal("0.00"))
         # Never more than the month has left after its payments: in a 3-paycheque month
@@ -371,10 +372,13 @@ def _planned_items(user, year=None, month=None, balances=None):
         left = (sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
                 - sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00")))
         for day, amount in extra_paycheques(user, desired, main_only=True):
-            put = min(amount, room, max(left, Decimal("0.00")))
+            could = min(amount, room, max(left, Decimal("0.00")))
+            put = could if fund.bonus_limit is None else min(could, fund.bonus_limit)
+            kept += could - put
+            left -= could - put
             left -= put
             if put <= 0:
-                break
+                continue
             room -= put
             desired.append((("bonus_pay", day), dict(
                 label=f"{BONUS_PAY_LABEL} ({date(year, month, day):%b} {day})",
@@ -434,7 +438,8 @@ def _planned_items(user, year=None, month=None, balances=None):
     # Whatever is left after every planned payment goes to the avalanche target.
     income = sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
     outgoing = sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00"))
-    surplus = max(income - outgoing - ticked_elsewhere, Decimal("0.00"))
+    # What's kept of a bonus paycheque stays in the bank: it isn't extra for the debts.
+    surplus = max(income - outgoing - ticked_elsewhere - kept, Decimal("0.00"))
 
     top_debt = debts[0] if debts else None
 

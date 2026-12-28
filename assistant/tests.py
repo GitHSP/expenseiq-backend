@@ -10,7 +10,7 @@ from activity.models import ActivityLog
 from expenses.models import Expense, Income
 
 from .tools import delete_transactions
-from .views import CLAIMS_CHANGE
+from .views import CLAIMS_CHANGE, claims_change
 
 
 class DeleteTransactionsToolTests(TestCase):
@@ -97,6 +97,14 @@ class HonestyBackstopTests(TestCase):
             self.assertIsNone(CLAIMS_CHANGE.search(text), text)
 
 
+    def test_a_what_if_is_not_a_claim(self):
+        for text in ["If I changed the $60 to $100, your lowest point would be $206.58.",
+                     "Yes, you have room. Say I moved it to $100: January stays positive."]:
+            self.assertFalse(claims_change(text), text)
+        for text in ["I changed it to $100.", "If you like, ask again. I've updated the transfer."]:
+            self.assertTrue(claims_change(text), text)
+
+
 class BulkDeleteApiTests(TestCase):
     def test_deletes_only_your_own_ids(self):
         me = get_user_model().objects.create_user(email="m@example.test", username="m", password="x-Test-12345")
@@ -138,6 +146,40 @@ class FalseClaimReplyTests(TestCase):
         self.assertNotIn("Done", res.data["reply"])
         self.assertEqual(res.data["actions"], [])
         self.assertTrue(Expense.objects.exists())
+
+
+    def _ask(self, *replies):
+        from types import SimpleNamespace as NS
+        user, _ = get_user_model().objects.get_or_create(email="fq@example.test", defaults={"username": "fq"})
+        client = APIClient()
+        client.force_authenticate(user)
+        with mock.patch("assistant.views.anthropic.Anthropic") as A, \
+                mock.patch("assistant.views.settings.ANTHROPIC_API_KEY", "test-key"):
+            A.return_value.messages.create.side_effect = [
+                NS(stop_reason="end_turn", content=[NS(type="text", text=t)]) for t in replies]
+            return client.post("/api/assistant/chat/", {"messages": [
+                {"role": "user", "content": "Do I have room if I change the transfer?"}]}, format="json").data["reply"]
+
+    def test_a_question_gets_its_answer_not_a_refusal(self):
+        self.assertEqual(self._ask("Yes. I set the transfer higher and it fits.", "Yes, you have room."), "Yes, you have room.")
+
+    def test_a_claim_made_twice_is_still_replaced(self):
+        self.assertTrue(self._ask("I've updated the transfer.", "I've updated the transfer.").startswith("Nothing was changed"))
+
+
+class BonusLimitToolTests(TestCase):
+    def test_sets_and_clears_the_limit(self):
+        from financial_planner.models import EmergencyFund
+        from .tools import get_emergency_fund, update_emergency_fund
+        user = get_user_model().objects.create_user(email="bl@example.test", username="bl", password="x-Test-12345")
+        r = update_emergency_fund(user, bonus_limit=1000)
+        self.assertTrue(r["ok"], r)
+        self.assertIn("the rest stays in the bank", r["message"])
+        self.assertEqual(EmergencyFund.objects.get(user=user).bonus_limit, 1000)
+        self.assertEqual(get_emergency_fund(user)["most_from_each_bonus_paycheque"], "1000.00")
+        self.assertFalse(update_emergency_fund(user, bonus_limit=-5)["ok"])
+        update_emergency_fund(user, bonus_all=True)
+        self.assertIsNone(EmergencyFund.objects.get(user=user).bonus_limit)
 
 
 class SearchTransactionsToolTests(TestCase):

@@ -43,6 +43,7 @@ TRACKED = {
         "current_balance": ("Balance", MONEY),
         "target_amount": ("Target", MONEY),
         "monthly_contribution": ("Monthly contribution", MONEY),
+        "bonus_limit": ("Most from each bonus paycheque", MONEY),
     }, lambda o: o.user, lambda o: "Emergency fund"),
     Expense: ("expense", {
         "title": ("Title", None),

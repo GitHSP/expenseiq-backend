@@ -647,7 +647,8 @@ def delete_recurring_payment(user, label, **kwargs):
 
 
 def update_emergency_fund(user, current_balance=None, add_amount=None,
-                           target_amount=None, monthly_contribution=None, link=None, unlink=None, **kwargs):
+                           target_amount=None, monthly_contribution=None, link=None, unlink=None,
+                           bonus_limit=None, bonus_all=False, **kwargs):
     from financial_planner.investments import emergency_fund
     from financial_planner.models import Investment
     changed = []
@@ -679,15 +680,27 @@ def update_emergency_fund(user, current_balance=None, add_amount=None,
             fund.target_amount = _to_decimal(target_amount, "target_amount")
         if monthly_contribution is not None:
             fund.monthly_contribution = _to_decimal(monthly_contribution, "monthly_contribution")
+        if bonus_all:
+            fund.bonus_limit = None
+        elif bonus_limit is not None:
+            limit = _to_decimal(bonus_limit, "bonus_limit")
+            if limit < 0:
+                return {"ok": False, "message": "The amount from each bonus paycheque can't be below zero."}
+            fund.bonus_limit = limit
     except ValueError as e:
         return {"ok": False, "message": str(e)}
 
     fund.save()
+    bonus_note = ""
+    if bonus_all or bonus_limit is not None:
+        sync_current_month(user)
+        bonus_note = (" Each bonus paycheque goes to it in full, as far as the month allows." if fund.bonus_limit is None else
+                      f" At most ${fund.bonus_limit} of each bonus paycheque goes to it; the rest stays in the bank.")
 
     fund, linked = emergency_fund(user)
     return {
         "ok": True,
-        "message": f"Emergency fund is now ${fund.current_balance} of ${fund.target_amount}."
+        "message": f"Emergency fund is now ${fund.current_balance} of ${fund.target_amount}." + bonus_note
                    + (f" Made up of: {', '.join(l['name'] for l in linked)}." if linked else ""),
         "emergency_fund": EmergencyFundSerializer(fund).data,
         "linked": linked,
@@ -1076,11 +1089,13 @@ def get_emergency_fund(user, **kwargs):
            "still_needed": str(max(fund.target_amount - fund.current_balance, Decimal("0.00"))),
            "is_full": fund.is_funded, "monthly_average": str(fund.monthly_contribution),
            "made_up_of": linked or None,
+           "most_from_each_bonus_paycheque": str(fund.bonus_limit) if fund.bonus_limit is not None else "all of it",
            "forecast": fund_forecast(user),
            "how_it_fills": ("The linked accounts' deposits on their real dates (every 2 weeks = 2 or 3 a month; "
                             "monthly_average is 26 a year / 12). In a month with a third main paycheque, the Planner "
                             "moves that bonus paycheque to the fund on its payday, after the month's own payments, "
-                            "until the fund is full. forecast.date is when it's full that way; growth and interest "
+                            "until the fund is full (at most most_from_each_bonus_paycheque; the user can change it with "
+                            "update_emergency_fund bonus_limit, and the rest stays in the bank). forecast.date is when it's full that way; growth and interest "
                             "aren't counted.")}
     return out
 
@@ -3196,7 +3211,9 @@ TOOL_SCHEMAS = [
         "description": (
             "Update the user's emergency fund. Use add_amount for a relative change "
             "(\"I put $50 into savings\"), or current_balance to set it outright. link / unlink name RDs, FDs or investment accounts (e.g. a TFSA) "
-            "that make up the fund: then its balance is what they're worth now and their deposits are the monthly amount."
+            "that make up the fund: then its balance is what they're worth now and their deposits are the monthly amount. "
+            "bonus_limit sets the most of each bonus paycheque (the third in a month) that goes to the fund, e.g. \"save only "
+            "1000 of the bonus\"; the rest stays in the bank. bonus_all goes back to all of it. Only when the user asks for it."
         ),
         "input_schema": {
             "type": "object",
@@ -3205,6 +3222,8 @@ TOOL_SCHEMAS = [
                 "current_balance": {"type": "number", "description": "Set the balance directly."},
                 "target_amount": {"type": "number", "description": "Update the savings goal."},
                 "monthly_contribution": {"type": "number"},
+                "bonus_limit": {"type": "number", "description": "The most of each bonus paycheque that goes to the fund (CAD)."},
+                "bonus_all": {"type": "boolean", "description": "True: the whole bonus paycheque goes to the fund again."},
                 "link": {"type": "array", "items": {"type": "string"}, "description": "RD/FD names to make part of the fund"},
                 "unlink": {"type": "array", "items": {"type": "string"}, "description": "RD/FD names to take out of it"},
             },

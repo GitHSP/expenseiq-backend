@@ -391,6 +391,36 @@ class RecurringFrequencyTests(TestCase):
         rent.delete()
         deposit.delete()
 
+        # The user's own limit: that much goes in, and the rest stays in the bank (not extra on a debt).
+        from financial_planner.models import Debt
+        from financial_planner.usage_plan import CardStrategy
+        loan = Debt.objects.create(user=self.user, name="Study Loan", debt_type="loan", current_balance=Decimal("9000"),
+                                   annual_interest_rate=Decimal("6"),
+                                   minimum_payment=Decimal("100"), due_day=25)
+        def extra_of(items):
+            return sum((f["amount"] for (kind, *_), f in items if kind == "debt_extra"), Decimal("0"))
+        def total_out(items):
+            return sum((f["amount"] for _, f in items if f["category"] != "income"), Decimal("0"))
+        for mode in ("avalanche", "double"):
+            CardStrategy.objects.update_or_create(user=self.user, defaults={"mode": mode})
+            fund.bonus_limit = None
+            fund.save()
+            before = _desired_items(self.user, 2027, 4)[0]
+            self.assertEqual(dict(before)[("bonus_pay", 30)]["amount"], Decimal("700.00"))
+            fund.bonus_limit = Decimal("500")
+            fund.save()
+            after = _desired_items(self.user, 2027, 4)[0]
+            self.assertEqual(dict(after)[("bonus_pay", 30)]["amount"], Decimal("500.00"))
+            self.assertEqual(extra_of(after), extra_of(before))
+            self.assertGreater(extra_of(after), 0)
+            self.assertEqual(total_out(before) - total_out(after), Decimal("200.00"))
+        fund.bonus_limit = Decimal("0")                            # none of it
+        fund.save()
+        self.assertNotIn(("bonus_pay", 30), dict(_desired_items(self.user, 2027, 4)[0]))
+        fund.bonus_limit = None
+        loan.delete()
+        CardStrategy.objects.all().delete()
+
         # A small side income's third payment isn't the bonus paycheque: only the main pay's is.
         self.add(label="Side gig", amount="150", frequency="biweekly", anchor_date="2026-12-02")    # Dec 2, 16, 30
         fund.current_balance = Decimal("300")
