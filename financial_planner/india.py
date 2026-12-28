@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from .once import reading_facts
 
 LEAD_DAYS = 3            # an international transfer can take 1-2 business days: send at least 3 days early
 SHARE_LIMIT = Decimal("0.5")    # one transfer taking more than half a paycheque: suggest two
@@ -181,6 +182,7 @@ def plan_month(items, pays, y, m, rate, today, sent=None, ticked=None):
     return {"month": f"{y}-{m:02d}", "one": one, "two": two, "recommended": pick, "why": why, **sent_block}
 
 
+@reading_facts()
 def india_transfers(user, today, rate=None, months=2):
     items = rupee_payments(user, today)
     no_due = [i for i in items if not i["due_day"]]

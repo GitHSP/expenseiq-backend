@@ -12,7 +12,7 @@ from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from django.conf import settings
 from django.db import models
 
-from .once import looking_ahead, once
+from .once import fact, looking_ahead, once, reading_facts
 
 
 class UsageTarget(models.Model):
@@ -298,6 +298,7 @@ def set_targets(user, targets):
     return saved
 
 
+@reading_facts()
 def card_status(user, today):
     from .models import Debt
     cards = list(Debt.objects.filter(user=user, debt_type="credit_card", is_active=True).order_by("name"))
@@ -569,7 +570,7 @@ def statement_floor(debt, today=None, interest_in_balance=False):
         st = (Statement.objects.filter(account__debt=debt, new_balance__isnull=False)
               .order_by("-period_end", "-id").first())
         return st, last_interest(st) if st else None
-    st, charged = once(("last statement", debt.pk), read)
+    st, charged = fact(("last statement", debt.pk), read)
     if not st:
         return None
     rate_interest = (debt.current_balance * debt.annual_interest_rate / 1200).quantize(Decimal("0.01"))

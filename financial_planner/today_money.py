@@ -3,6 +3,7 @@
 Built from the Cash flow page (build_cashflow) and the card usage (card_status), so
 the numbers match what the Planner and Aurora say."""
 from decimal import Decimal
+from .once import reading_facts
 
 D0 = Decimal("0.00")
 NEARLY_FULL = 90                     # same as usage_plan.MAXED_OUT
@@ -12,6 +13,7 @@ def _money(v):
     return str(Decimal(v).quantize(Decimal("0.01")))
 
 
+@reading_facts()
 def today_money(user, today):
     from .cashflow import build_cashflow, safe_now
     from .usage_plan import card_status

@@ -15,6 +15,7 @@ from decimal import Decimal
 from .cashflow import UNDATED, build_cashflow, safe_now, typed_today
 from .paydates import DEBT_CATEGORIES, better_by
 from .schedule import main_pay_source, payments
+from .once import reading_facts
 
 D0 = Decimal("0.00")
 SHOW_EARLY = 2               # days before payday the coming paycheque's plan shows
@@ -25,6 +26,7 @@ def _m(v):
     return f"{Decimal(v):.2f}"
 
 
+@reading_facts()
 def payday_plan(user, today):
     from .models import Investment
     from .upcoming import bank_choices, checklist_items, item_json

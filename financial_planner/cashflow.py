@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from .schedule import main_pay_source, months as _months, payments
 from .services import _desired_items, _generated_key
+from .once import reading_facts
 
 
 BUFFER_DAYS = 45          # statements older than this make the starting balance a guess
@@ -223,6 +224,7 @@ def what_if_events(events, changes):
     return [e for e in events if e["amount"] != 0], applied
 
 
+@reading_facts()
 def build_cashflow(user, days=60, balance=None, today=None, start=None, end=None, keep=None, what_if=None):
     """The balance is only known today, so the run always starts today; `start`/`end`
     pick the stretch to show (a start before today is treated as today). `what_if`:

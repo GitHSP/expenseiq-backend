@@ -33,6 +33,33 @@ def reading_afresh():
         _memo.reset(token)
 
 
+_facts = ContextVar("read_facts", default=None)
+
+
+@contextmanager
+def reading_facts():
+    """One screen's answer runs several forecasts. Things none of them change, even in
+    memory (statements, interest rates, what's still to come off the debts), are read once
+    for all of them with fact(). As above, nothing may be saved inside the block."""
+    if _facts.get() is not None:
+        yield
+        return
+    token = _facts.set({})
+    try:
+        yield
+    finally:
+        _facts.reset(token)
+
+
+def fact(key, read):
+    facts = _facts.get()
+    if facts is None:
+        return once(key, read)
+    if key not in facts:
+        facts[key] = read()
+    return facts[key]
+
+
 def looking_ahead():
     return _memo.get() is not None
 

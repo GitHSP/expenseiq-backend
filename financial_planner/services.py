@@ -179,9 +179,14 @@ def _balance_set_since(user, debt_id, when):
 def still_to_come_off(user, today=None):
     """This month's debt payments the balance doesn't show yet: unticked ones, and
     ticked ones whose payment hasn't reached the balance. {debt_id: [(label, amount, ticked)]}"""
+    from .once import fact
+    today = today or timezone.localdate()
+    return fact(("still to come off", user.pk, today), lambda: _still_to_come_off(user, today))
+
+
+def _still_to_come_off(user, today):
     from expenses.models import Statement
     from .models import ChecklistItem, Debt
-    today = today or timezone.localdate()
     debts = {d.id: d for d in Debt.objects.filter(user=user, is_active=True)}
     out = {}
     items = ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=today.year,

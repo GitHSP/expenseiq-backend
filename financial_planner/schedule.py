@@ -10,6 +10,7 @@ have ended (their own last date, or their RD/chit/insurance's last one) are gone
 The avalanche "all surplus" row is left out: it's whatever is left, not a bill.
 """
 from calendar import monthrange
+from copy import copy
 from datetime import date
 from decimal import Decimal
 
@@ -37,8 +38,12 @@ def roll_forward(user, balances, desired):
     """Card and loan balances a month on: less that month's planned payments, plus a
     month of interest (as the Planner plans the month after next)."""
     from .models import Debt
+    from .once import fact
     out = {}
-    for d in Debt.objects.filter(user=user, is_active=True, id__in=list(balances)):
+    # Only the interest rates are used from these, never their balances.
+    for d in fact(("debt rates", user.pk), lambda: list(Debt.objects.filter(user=user, is_active=True))):
+        if d.id not in balances:
+            continue
         paid = sum((f["amount"] for key, f in desired
                     if not _leftover(key, f) and f.get("linked_debt") is not None and f["linked_debt"].id == d.id),
                    Decimal("0.00"))
@@ -73,8 +78,10 @@ def payments(user, end, today=None, projected=True, undated="first", away=True, 
     (None for this month: today's balances).
     bonuses: a list to fill with what happens to each bonus paycheque (bonus_hold.record)."""
     from .bonus_hold import forecast_run
+    from .once import reading_afresh
     today = today or timezone.localdate()
-    with forecast_run(today, end, projected=projected, away=away, away_skip=away_skip) as run:
+    # Every month needs the same bills, debts and settings: each is read once per call.
+    with reading_afresh(), forecast_run(today, end, projected=projected, away=away, away_skip=away_skip) as run:
         out = _payments(user, end, today, projected, undated, away, away_skip, track)
     if bonuses is not None:
         bonuses.extend(d for _, d in sorted(run["decisions"].items()))
@@ -117,7 +124,8 @@ def _payments(user, end, today, projected, undated, away, away_skip, track):
                 "date": when, "label": f["label"], "category": f["category"], "income": income,
                 "amount": f["amount"] if income else -f["amount"],
                 "source": rec.pk if rec is not None else f["label"],
-                "recurring_item": rec, "debt": debt, "key": key,
+                # A copy: planning the next month changes the debt's balance (in memory).
+                "recurring_item": rec, "debt": copy(debt), "key": key,
                 "estimate": bool(rec is not None and (rec.average_from or rec.frequency == "varies")),
                 "no_due_day": not f["due_day"],
                 "by_card": bool(rec is not None and rec.paid_by_card),
@@ -144,7 +152,8 @@ def card_months(user, cards, today, last_month):
     a month's interest on top, then that month's planned card payments.
     Covers up to PLANNER_MONTHS months; returns them in order."""
     from .bonus_hold import forecast_run
-    with forecast_run(today, last_month):
+    from .once import reading_afresh
+    with reading_afresh(), forecast_run(today, last_month):
         return _card_months(user, cards, today, last_month)
 
 

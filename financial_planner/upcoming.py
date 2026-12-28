@@ -17,6 +17,7 @@ from .cashflow import UNDATED, build_cashflow, typed_today
 from .paydates import next_payday
 from .schedule import main_pay_source, payments
 from .services import _generated_key
+from .once import reading_facts
 
 MIN_DAYS = 14
 D0 = Decimal("0.00")
@@ -57,6 +58,7 @@ def bank_choices(user):
     }
 
 
+@reading_facts()
 def build_upcoming(user, today):
     end = max(date(today.year, today.month, monthrange(today.year, today.month)[1]), today + timedelta(days=MIN_DAYS))
     cf = build_cashflow(user, today=today, end=end)

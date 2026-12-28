@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, timedelta
 from decimal import Decimal
+from .once import reading_facts
 
 AHEAD_DAYS = 45
 D0 = Decimal("0.00")
@@ -106,6 +107,7 @@ def saved_changes(user, today):
     return out
 
 
+@reading_facts()
 def check(user, today=None, trip=None, with_options=True):
     """{short: {...} | None, options: [...], changes: [...saved month changes]}.
     trip: (left, returned, destination) to try before booking it."""
