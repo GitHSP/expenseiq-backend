@@ -583,7 +583,8 @@ class DoubleMinimumsTests(TestCase):
         self.assertEqual(end["added_on_statements"], [])
         # A statement this month with interest and a purchase says what went on the card.
         from expenses.models import Account, Statement, StatementTransaction
-        today = timezone.localdate()
+        from .day_views import local_now
+        today = local_now(self.user).date()            # the app's day: in the evening UTC is a day ahead
         acc = Account.objects.create(user=self.user, name="Store Visa", kind="credit_card",
                                      debt=Debt.objects.get(name="Store Card"))
         st = Statement.objects.create(user=self.user, account=acc, filename="s.pdf", period_start=today.replace(day=1),
