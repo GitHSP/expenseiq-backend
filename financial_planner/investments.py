@@ -781,7 +781,8 @@ def _fund_forecast(user, today, years):
     if fund is None or fund.is_funded:
         return None
     end = add_months(today, 12 * years)
-    adds = fund_deposits(user, today, end)
+    bonuses = []
+    adds = fund_deposits(user, today, end, bonuses)
     balance, need = Decimal(fund.current_balance), Decimal(fund.target_amount)
     n, bonus = 0, Decimal("0.00")
     path = [{"date": today.isoformat(), "balance": str(_money(balance))}]
@@ -795,11 +796,12 @@ def _fund_forecast(user, today, years):
             path.append({"date": d.isoformat(), "balance": str(_money(balance))})
         if balance >= need:
             return {"date": d.isoformat(), "months": months_between(today, d) + (1 if d.day > today.day else 0),
-                    "deposits": n, "bonus": str(_money(bonus)), "path": path}
+                    "deposits": n, "bonus": str(_money(bonus)), "path": path,
+                    "next_bonus": bonuses[0] if bonuses else None}
     return None
 
 
-def fund_deposits(user, today, end):
+def fund_deposits(user, today, end, bonuses=None):
     """[(date, CAD, bonus?)] going into the emergency fund after today up to `end`:
     the linked accounts' deposits (their Planner payments, or every deposit from the
     start date), the separate emergency savings transfer and the bonus paycheque transfers."""
@@ -812,7 +814,7 @@ def fund_deposits(user, today, end):
         from .fx import current_rates
         rates = current_rates(user)
     adds = []                                     # (date, CAD, bonus?)
-    for e in payments(user, end, today, undated="careful"):
+    for e in payments(user, end, today, undated="careful", bonuses=bonuses):
         if e["date"] <= today or e["ticked"] or e["by_card"]:
             continue                              # today's and paid ones are in the balance
         kind = e["key"][0] if e["key"] else None

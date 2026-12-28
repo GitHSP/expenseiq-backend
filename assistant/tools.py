@@ -1095,7 +1095,9 @@ def get_emergency_fund(user, **kwargs):
                             "monthly_average is 26 a year / 12). In a month with a third main paycheque, the Planner "
                             "moves that bonus paycheque to the fund on its payday, after the month's own payments, "
                             "until the fund is full (at most most_from_each_bonus_paycheque; the user can change it with "
-                            "update_emergency_fund bonus_limit, and the rest stays in the bank). forecast.date is when it's full that way; growth and interest "
+                            "update_emergency_fund bonus_limit, and the rest stays in the bank). It never moves more than the "
+                            "bank can spare before the next payday (about $100 is left at the lowest point): "
+                            "forecast.next_bonus has the next one's date, to_fund, kept and held_for_bills. forecast.date is when it's full that way; growth and interest "
                             "aren't counted.")}
     return out
 

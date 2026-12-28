@@ -55,7 +55,7 @@ def ticked_this_month(user, today):
         is_completed=True).select_related("recurring_item")}
 
 
-def payments(user, end, today=None, projected=True, undated="first", away=True, away_skip=None, track=None):
+def payments(user, end, today=None, projected=True, undated="first", away=True, away_skip=None, track=None, bonuses=None):
     """Every payment and paycheque from today to `end`, in date order (pay before
     bills on the same day). Each one:
       date, label, category, amount (CAD, + in / - out), income, source (what it
@@ -70,8 +70,18 @@ def payments(user, end, today=None, projected=True, undated="first", away=True, 
     away: income is cut for days away on a booked trip (financial_planner/away.py);
     away_skip=(start, end) leaves out the trip being planned.
     track: a dict to fill with each month's starting debt balances {(y, m): {debt_id: CAD}}
-    (None for this month: today's balances)."""
+    (None for this month: today's balances).
+    bonuses: a list to fill with what happens to each bonus paycheque (bonus_hold.record)."""
+    from .bonus_hold import forecast_run
     today = today or timezone.localdate()
+    with forecast_run(today, end, projected=projected, away=away, away_skip=away_skip) as run:
+        out = _payments(user, end, today, projected, undated, away, away_skip, track)
+    if bonuses is not None:
+        bonuses.extend(d for _, d in sorted(run["decisions"].items()))
+    return out
+
+
+def _payments(user, end, today, projected, undated, away, away_skip, track):
     ticked = ticked_this_month(user, today)
     out, balances, prev = [], None, None
     for y, m in months(today, end):
@@ -133,6 +143,12 @@ def card_months(user, cards, today, last_month):
     This month: today's balances less what's still to come off them. Later months:
     a month's interest on top, then that month's planned card payments.
     Covers up to PLANNER_MONTHS months; returns them in order."""
+    from .bonus_hold import forecast_run
+    with forecast_run(today, last_month):
+        return _card_months(user, cards, today, last_month)
+
+
+def _card_months(user, cards, today, last_month):
     from .services import still_to_come_off
     ids = {c.id for c in cards}
     first = date(today.year, today.month, 1)

@@ -3,6 +3,7 @@
 # Shared business logic used by both the DRF views (ChecklistItemToggleView)
 # and the AI assistant's tools, so the two never drift out of sync.
 
+from calendar import monthrange
 from decimal import Decimal
 from datetime import date
 
@@ -362,29 +363,6 @@ def _planned_items(user, year=None, month=None, balances=None):
                             else f"{debt.name} payment ($50 below statement)")
             row["original_amount"], row["original_currency"] = None, ""
 
-    # A bonus paycheque (the third biweekly one) goes to the emergency fund on its
-    # payday until the fund is full; then it's part of what's left over, as before.
-    kept = Decimal("0.00")                 # of the bonus, what the user keeps in the bank (bonus_limit)
-    if fund and year and month:
-        room = max(fund.target_amount - fund.current_balance, Decimal("0.00"))
-        # Never more than the month has left after its payments: in a 3-paycheque month
-        # the every-2-weeks payments come a third time too, and the bonus pays for those first.
-        left = (sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
-                - sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00")))
-        for day, amount in extra_paycheques(user, desired, main_only=True):
-            could = min(amount, room, max(left, Decimal("0.00")))
-            put = could if fund.bonus_limit is None else min(could, fund.bonus_limit)
-            kept += could - put
-            left -= could - put
-            left -= put
-            if put <= 0:
-                continue
-            room -= put
-            desired.append((("bonus_pay", day), dict(
-                label=f"{BONUS_PAY_LABEL} ({date(year, month, day):%b} {day})",
-                amount=put, due_day=day, category="savings", is_auto_debit=False,
-            )))
-
     # Payments already ticked this month stay as they were paid (ticked items never
     # change), so what's left over counts what was really paid, not what the plan
     # would ask for now (e.g. after switching how the cards are paid mid-month).
@@ -399,6 +377,61 @@ def _planned_items(user, year=None, month=None, balances=None):
             key = _generated_key(it)
             if key is not None:
                 paid[key] = paid.get(key, Decimal("0.00")) + (it.paid_amount if it.paid_amount is not None else (it.amount or Decimal("0.00")))
+
+    # A bonus paycheque (the third biweekly one) goes to the emergency fund on its payday
+    # until the fund is full; then it's part of what's left over for the debts. Never more
+    # than the bank can spare before the next payday (bonus_hold.py), nor than the user's limit.
+    kept = Decimal("0.00")                 # what stays in the bank: it isn't extra for the debts
+    if year and month:
+        from .bonus_hold import can_move, keeping_all, record
+        room = max(fund.target_amount - fund.current_balance, Decimal("0.00")) if fund else Decimal("0.00")
+        # Never more than the month has left after its payments: in a 3-paycheque month
+        # the every-2-weeks payments come a third time too, and the bonus pays for those first.
+        left = (sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
+                - sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00")))
+        for day, amount in extra_paycheques(user, desired, main_only=True):
+            could = min(amount, max(left, Decimal("0.00")))
+            left -= could
+            payday = date(year, month, day)
+            done = paid.get(("bonus_pay", day))                     # moved and ticked: stays as it was
+            if keeping_all() and done is None:
+                kept += could
+                continue
+            can = None
+            if could > 0 and not keeping_all():
+                from .usage_plan import leftover_debt
+                to = leftover_debt(user) if double else (debts[0] if debts else None)
+                due = min(to.due_day, monthrange(year, month)[1]) if to is not None and to.due_day else None
+                can = can_move(user, payday, date(year, month, due) if due else None)
+            for_fund = min(could, room)
+            put, held = for_fund, Decimal("0.00")
+            if done is not None:
+                put, for_fund = done, (min(done, could) if room <= 0 else could)
+            else:
+                if fund and fund.bonus_limit is not None:
+                    put = min(put, fund.bonus_limit)
+                if can and can[0] < put:
+                    held = put - can[0]
+                    put = can[0]
+            to_debt = could - for_fund
+            if can:
+                spare = max(can[1] - (put if done is None else Decimal("0.00")), Decimal("0.00"))
+                held += max(to_debt - spare, Decimal("0.00"))
+                to_debt = min(to_debt, spare)
+            kept += max(could - put - to_debt, Decimal("0.00"))
+            if done is None:
+                record(payday, amount, put, to_debt, held, can[2] if can else None)
+            if put <= 0:
+                continue
+            room -= put if done is None else Decimal("0.00")
+            label = f"{BONUS_PAY_LABEL} ({payday:%b} {day})"
+            if held > 0:
+                label += f", ${held:,.0f} kept for bills before {can[2]:%b} {can[2].day}"
+            desired.append((("bonus_pay", day), dict(
+                label=label, amount=put, due_day=day, category="savings", is_auto_debit=False,
+            )))
+
+    if paid:
         keys = set()
         for key, f in desired:
             keys.add(key)
@@ -438,7 +471,6 @@ def _planned_items(user, year=None, month=None, balances=None):
     # Whatever is left after every planned payment goes to the avalanche target.
     income = sum((f["amount"] for _, f in desired if f["category"] == "income"), Decimal("0.00"))
     outgoing = sum((f["amount"] for _, f in desired if f["category"] != "income"), Decimal("0.00"))
-    # What's kept of a bonus paycheque stays in the bank: it isn't extra for the debts.
     surplus = max(income - outgoing - ticked_elsewhere - kept, Decimal("0.00"))
 
     top_debt = debts[0] if debts else None

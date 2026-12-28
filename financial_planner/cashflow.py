@@ -34,10 +34,12 @@ def _pay_since(user, after, today):
     """The Planner's expected income due after `after` and before today: pay lands by
     itself (income isn't ticked in the Planner), so it counts as received. Today's
     is left out: the schedule every forecast adds to this balance starts with today."""
+    from .bonus_hold import keep_all
     from .models import ChecklistItem
     out = []
     for y, m in _months(after, today):
-        desired, _ = _desired_items(user, y, m)
+        with keep_all():                         # only the pay is read here
+            desired, _ = _desired_items(user, y, m)
         # Ticked by hand after all: that's counted with what's ticked, not again here.
         ticked = {_generated_key(i) for i in ChecklistItem.objects.filter(
             monthly_plan__user=user, monthly_plan__year=y, monthly_plan__month=m, category="income",

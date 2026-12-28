@@ -40,6 +40,13 @@ def planner_path(user, today, extra=0, lump=0):
 
 
 def _path(user, today, extra, lump):
+    from datetime import timedelta
+    from .bonus_hold import forecast_run
+    with forecast_run(today, today + timedelta(days=730)):
+        return _walk_path(user, today, extra, lump)
+
+
+def _walk_path(user, today, extra, lump):
     from .models import Debt
     from .services import _desired_items, projected_balances
 

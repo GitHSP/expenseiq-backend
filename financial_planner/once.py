@@ -22,6 +22,17 @@ def reading_once():
         _memo.reset(token)
 
 
+@contextmanager
+def reading_afresh():
+    """A block of its own inside another: planning changes the debts it read (in memory),
+    so a second look ahead must not share them with the one it's called from."""
+    token = _memo.set({})
+    try:
+        yield
+    finally:
+        _memo.reset(token)
+
+
 def looking_ahead():
     return _memo.get() is not None
 
