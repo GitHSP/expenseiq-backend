@@ -43,7 +43,7 @@ THEMES = {
     "phone & internet": r"rogers|\bbell\b|telus|fido|koodo|virgin|freedom mobile|chatr|public mobile|lucky mobile|"
                         r"internet|teksavvy",
     "utilities": r"hydro|enbridge|alectra|toronto water|utilit|electric",
-    "rent & housing": r"\brent\b|landlord|property management|realstar|capreit|mortgage|condo fee",
+    "rent & housing": r"\brent\b|landlord|property management|realstar|capreit|minto|greenwin|killam|mortgage|condo fee",
     "insurance": r"insurance|assurance|intact|manulife|sun life|belair|aviva|desjardins ins|wawanesa|sonnet|square one|"
                  r"ivari|canada life|great-west|equitable|empire life|co-?operators|allstate|state farm",
     "fitness": r"goodlife|fit4less|planet fitness|la fitness|anytime fitness|orangetheory|\bgym\b|ymca|crossfit|yoga",

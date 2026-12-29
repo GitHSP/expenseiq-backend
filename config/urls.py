@@ -1,6 +1,12 @@
 from django.contrib import admin
 from django.urls    import path, include
 
+from authentication.admin_login import AdminLoginForm
+
+# /admin/ needs the two-factor code too, and locks after wrong tries.
+admin.site.login_form = AdminLoginForm
+admin.site.login_template = 'authentication/admin_login.html'
+
 urlpatterns = [
     path('admin/',       admin.site.urls),
     path('api/auth/',    include('authentication.urls')),

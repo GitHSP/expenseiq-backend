@@ -18,6 +18,13 @@ class User(AbstractUser):
     def __str__(self):
         return self.email
 
+class SignupRequest(models.Model):
+    """A new account waiting for an admin (is_active stays False until they
+    approve it on the Users page). Approving removes this row; declining
+    removes the account."""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="signup_request")
+    created_at = models.DateTimeField(auto_now_add=True)
+
 class TwoFactor(models.Model):
     """
     Authenticator-app (TOTP) two-factor login for a user. The shared secret

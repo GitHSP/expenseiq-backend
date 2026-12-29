@@ -103,7 +103,7 @@ GENERIC_PREFIX = re.compile(
 
 
 def clean_title(text):
-    """'VISA DEBIT RETAIL PURCHASE TIM HORTONS #24 624637090333' -> 'Tim Hortons'."""
+    """'VISA DEBIT RETAIL PURCHASE TIM HORTONS #24 624600000002' -> 'Tim Hortons'."""
     t = re.sub(r"\s+", " ", str(text or "")).strip()
     stripped = GENERIC_PREFIX.sub("", t)
     if len(stripped) >= 3:
@@ -111,7 +111,7 @@ def clean_title(text):
     t = re.sub(r"#\s*\d+", "", t)                 # store numbers
     t = re.sub(r"\b[\dX*]{6,}\b", "", t)          # card/reference numbers
     t = re.sub(r"\s+", " ", t).strip(" -*")
-    # Title-case words the bank shouted, leave the rest ('Realstar Corp').
+    # Title-case words the bank shouted, leave the rest ('Greenwin Corp').
     t = " ".join(w.title() if len(w) > 1 and w == w.upper() and re.search(r"[A-Z]", w) else w for w in t.split())
     return t[:120] or "Imported transaction"
 

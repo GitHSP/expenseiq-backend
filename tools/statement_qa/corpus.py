@@ -68,12 +68,12 @@ def _txt(c, x, y, s, size=8.5, bold=False, right=False):
 # ─────────────────────────────────────────────
 
 CHEQUING = [
-    Txn(date(2026, 9, 1), D("-30.00"), ["VISA DEBIT RETAIL PURCHASE", "PRESTO MOBI/SKC   624411249965"]),
-    Txn(date(2026, 9, 1), D("-2550.00"), ["PREAUTHORIZED DEBIT", "Realstar Corp"]),
-    Txn(date(2026, 9, 3), D("350.00"), ["E-TRANSFER        011693914016", "Alex Sample"]),
-    Txn(date(2026, 9, 3), D("-350.00"), ["E-TRANSFER        106101762546", "Sam Example"]),
-    Txn(date(2026, 9, 3), D("-1.92"), ["VISA DEBIT RETAIL PURCHASE", "TIM HORTONS #24   624637090333"]),
-    Txn(date(2026, 9, 4), D("1384.20"), ["PAYROLL DEPOSIT", "ACME INC"]),
+    Txn(date(2026, 9, 1), D("-30.00"), ["VISA DEBIT RETAIL PURCHASE", "PRESTO MOBI/SKC   624400000001"]),
+    Txn(date(2026, 9, 1), D("-2400.00"), ["PREAUTHORIZED DEBIT", "Greenwin Corp"]),
+    Txn(date(2026, 9, 3), D("350.00"), ["E-TRANSFER        011600000003", "Alex Sample"]),
+    Txn(date(2026, 9, 3), D("-350.00"), ["E-TRANSFER        106100000005", "Sam Example"]),
+    Txn(date(2026, 9, 3), D("-1.92"), ["VISA DEBIT RETAIL PURCHASE", "TIM HORTONS #24   624600000002"]),
+    Txn(date(2026, 9, 4), D("1300.00"), ["PAYROLL DEPOSIT", "ACME INC"]),
     Txn(date(2026, 9, 10), D("-100.00"), ["ATM WITHDRAWAL", "BLOOR & YONGE"]),
     Txn(date(2026, 9, 12), D("-63.10"), ["INTERAC PURCHASE", "LOBLAWS #1043"]),
     Txn(date(2026, 9, 15), D("-85.00"), ["PREAUTHORIZED DEBIT", "ROGERS WIRELESS"]),
@@ -84,7 +84,7 @@ CHEQUING = [
     Txn(date(2026, 9, 28), D("-500.00"), ["E-TRANSFER        106101999999", "Family Support"]),
     Txn(date(2026, 9, 30), D("-4.00"), ["MONTHLY FEE"]),
 ]
-OPENING = D("2552.58")
+OPENING = D("2400.00")
 
 
 def _running(txns, opening):

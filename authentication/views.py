@@ -16,8 +16,10 @@ from django.contrib.auth.hashers import make_password
 from django.contrib.auth.password_validation import validate_password
 from django.core.cache          import cache
 from django.core.exceptions     import ValidationError as DjangoValidationError
+from django.db                  import transaction
 
-from . import two_factor
+from . import signups, two_factor
+from .models import SignupRequest
 from .serializers import RegisterSerializer, UserSerializer
 
 User = get_user_model()
@@ -26,22 +28,24 @@ User = get_user_model()
 class RegisterView(APIView):
     """
     POST /api/auth/register/
-    Creates a new user account
+    Creates a new account, switched off until an admin approves it (signups.py)
     No authentication required
     """
     permission_classes = [AllowAny]
 
     def post(self, request):
+        if signups.is_full():
+            return Response({'error': 'New accounts are paused right now. Please try again later.'},
+                            status=status.HTTP_429_TOO_MANY_REQUESTS)
         serializer = RegisterSerializer(data=request.data)
         if serializer.is_valid():
-            user = serializer.save()
-            # Generate tokens immediately after registration
-            refresh = RefreshToken.for_user(user)
-            return Response({
-                'user':          UserSerializer(user).data,
-                'access_token':  str(refresh.access_token),
-                'refresh_token': str(refresh),
-            }, status=status.HTTP_201_CREATED)
+            with transaction.atomic():
+                user = serializer.save()
+                user.is_active = False
+                user.save(update_fields=['is_active'])
+                SignupRequest.objects.create(user=user)
+            signups.tell_admins(user)
+            return Response({'waiting': True, 'message': signups.WAITING}, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -106,7 +110,7 @@ class LoginView(APIView):
         # Check account is active
         if not user.is_active:
             return Response(
-                {'error': 'Account is disabled'},
+                {'error': signups.WAITING if signups.is_waiting(user) else 'Account is disabled'},
                 status=status.HTTP_401_UNAUTHORIZED
             )
 
@@ -272,7 +276,7 @@ class ForgotPasswordView(APIView):
     def post(self, request):
         email = request.data.get('email')
         try:
-            user = User.objects.get(email__iexact=(email or '').strip())
+            user = User.objects.get(email__iexact=(email or '').strip(), is_active=True)
             # Generate reset token
             token = default_token_generator.make_token(user)
             uid   = urlsafe_base64_encode(force_bytes(user.pk))

@@ -119,9 +119,9 @@ class RecurringTests(TestCase):
         self.assertNotIn("Loblaws", self.find())
 
     def test_pre_authorized_debit_found_even_once(self):
-        tx(self.user, self.bank, self.st_bank, date(2026, 6, 1), "Realstar Corp", "-2550.00",
-           description="PREAUTHORIZED DEBIT REALSTAR CORP", category="Housing")
-        item = self.find()["Realstar Corp"]
+        tx(self.user, self.bank, self.st_bank, date(2026, 6, 1), "Greenwin Corp", "-2400.00",
+           description="PREAUTHORIZED DEBIT GREENWIN CORP", category="Housing")
+        item = self.find()["Greenwin Corp"]
         self.assertTrue(item["pre_authorized"])
         self.assertEqual(item["frequency"], "once")
 
@@ -287,8 +287,8 @@ class AccountsApiTests(TestCase):
         self.import_from_preview(self.preview("td-chequing.pdf").data)
         data = self.client.get("/api/statements/recurring/").data
         names = {i["name"] for i in data["items"]}
-        self.assertIn("Realstar Corp", names)          # PREAUTHORIZED DEBIT REALSTAR CORP
-        self.assertTrue(all(i["pre_authorized"] for i in data["items"] if i["name"] == "Realstar Corp"))
+        self.assertIn("Greenwin Corp", names)          # PREAUTHORIZED DEBIT GREENWIN CORP
+        self.assertTrue(all(i["pre_authorized"] for i in data["items"] if i["name"] == "Greenwin Corp"))
 
     def test_delete_statement_with_its_entries(self):
         self.import_from_preview(self.preview("td-chequing.pdf").data)

@@ -122,11 +122,11 @@ class AlertTests(Base):
     def test_overdraft_risk_before_payday(self):
         st = self.statement(self.chq, date(2026, 6, 1), date(2026, 9, 30), new_balance=Decimal("300.00"))
         for m in (6, 7, 8, 9):
-            self.tx(st, date(2026, m, 1), "Realstar Corp", "-1500", desc="PREAUTHORIZED DEBIT REALSTAR CORP")
+            self.tx(st, date(2026, m, 1), "Greenwin Corp", "-1500", desc="PREAUTHORIZED DEBIT GREENWIN CORP")
             self.tx(st, date(2026, m, 15), "Payroll", "2000", desc="PAYROLL DEPOSIT ACME")
         alerts = [a for a in get_alerts(self.user)["alerts"] if a["type"] == "overdraft_risk"]
         self.assertEqual(len(alerts), 1)
-        self.assertIn("Realstar", alerts[0]["detail"])
+        self.assertIn("Greenwin", alerts[0]["detail"])
 
     def test_payment_ticked_in_planner_clears_the_due_alert(self):
         from financial_planner.models import RecurringItem
@@ -207,15 +207,15 @@ class PlanVsActualTests(Base):
     def setUp(self):
         super().setUp()
         from financial_planner.models import RecurringItem
-        for label, amount, cat, day in [("Salary ACME", 3000, "income", None), ("Rent", 650, "fixed_expense", 1),
+        for label, amount, cat, day in [("Salary ACME", 3000, "income", None), ("Rent", 600, "fixed_expense", 1),
                                         ("Groceries", 150, "fixed_expense", 15), ("Bank Charge", 15, "auto_debit", 30),
                                         ("Bank Charge RBC", 9, "auto_debit", 20), ("Gym", 18, "auto_debit", 25)]:
             RecurringItem.objects.create(user=self.user, label=label, amount=amount, category=cat, due_day=day)
         st = self.statement(self.chq, date(2026, 9, 1), date(2026, 9, 30))
         self.tx(st, date(2026, 9, 4), "Payroll Acme", "3050", desc="PAYROLL DEPOSIT ACME INC")
-        self.tx(st, date(2026, 9, 1), "Realstar Corp", "-2550", desc="PREAUTHORIZED DEBIT REALSTAR CORP")
-        self.tx(st, date(2026, 9, 3), "E-Transfer Alex", "950", desc="E-TRANSFER 106114243040 ALEX")
-        self.tx(st, date(2026, 9, 5), "E-Transfer Sam", "950", desc="E-TRANSFER 106114278233 SAM")
+        self.tx(st, date(2026, 9, 1), "Greenwin Corp", "-2400", desc="PREAUTHORIZED DEBIT GREENWIN CORP")
+        self.tx(st, date(2026, 9, 3), "E-Transfer Alex", "900", desc="E-TRANSFER 106100000007 ALEX")
+        self.tx(st, date(2026, 9, 5), "E-Transfer Sam", "900", desc="E-TRANSFER 106100000008 SAM")
         self.tx(st, date(2026, 9, 8), "Loblaws", "-62.10")
         self.tx(st, date(2026, 9, 20), "No Frills", "-40.00")
         self.tx(st, date(2026, 9, 12), "E-Transfer Friend", "-500", desc="E-TRANSFER 106101999999 FRIEND")   # not a fee
@@ -226,7 +226,7 @@ class PlanVsActualTests(Base):
         r = plan_vs_actual(self.user, month="2026-09")
         items = {i["item"]: i for i in r["items"]}
         self.assertEqual(items["Salary ACME"]["actual"], "3050.00")
-        self.assertEqual(items["Rent"]["actual"], "2550.00")
+        self.assertEqual(items["Rent"]["actual"], "2400.00")
         self.assertEqual(items["Groceries"]["actual"], "102.10")
         self.assertEqual(items["Bank Charge"]["actual"], "16.95")                 # the e-transfer isn't a fee
         self.assertIn("counted under", items["Bank Charge RBC"]["status"])
@@ -254,12 +254,12 @@ class PlanVsActualTests(Base):
         add_rule(self.user, "alex", treat_as="shared")
         add_rule(self.user, "sam", treat_as="shared")
         r = plan_vs_actual(self.user, month="2026-09")
-        self.assertEqual(r["shared_bills"]["you_paid"], "2550.00")
-        self.assertEqual(r["shared_bills"]["roommates_paid_you"], "1900.00")
-        self.assertEqual(r["shared_bills"]["your_share"], "650.00")              # = the planned rent
+        self.assertEqual(r["shared_bills"]["you_paid"], "2400.00")
+        self.assertEqual(r["shared_bills"]["roommates_paid_you"], "1800.00")
+        self.assertEqual(r["shared_bills"]["your_share"], "600.00")              # = the planned rent
         review = monthly_review(self.user, month="2026-09")
-        self.assertEqual((review["income"], review["roommate_contributions"]), ("3050.00", "1900.00"))   # not income
-        self.assertEqual(Decimal(review["spent_before_roommate_shares"]) - Decimal(review["spent"]), Decimal("1900.00"))
+        self.assertEqual((review["income"], review["roommate_contributions"]), ("3050.00", "1800.00"))   # not income
+        self.assertEqual(Decimal(review["spent_before_roommate_shares"]) - Decimal(review["spent"]), Decimal("1800.00"))
         self.assertEqual(search_transactions(self.user, direction="income")["total_refunds_or_income"], "3050.00")
         self.assertEqual(search_transactions(self.user, direction="income", query="alex")["count"], 1)   # still findable
 

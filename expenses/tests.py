@@ -524,20 +524,20 @@ class TransferWordingTests(TestCase):
 SAME_DAY_PDF = make_pdf([[
     (40, 760, "Account statement  September 1, 2026 to September 30, 2026"),
     (40, 720, "Date"), (120, 720, "Description"), (330, 720, "Withdrawals ($)"), (440, 720, "Deposits ($)"), (520, 720, "Balance ($)"),
-    (40, 705, "Sep 1"), (120, 705, "Opening balance"), (520, 705, "$2,552.58"),
-    (40, 690, "Sep 1"), (120, 690, "VISA DEBIT RETAIL  PURCHASE"), (360, 690, "30.00"), (525, 690, "2,522.58"),
+    (40, 705, "Sep 1"), (120, 705, "Opening balance"), (520, 705, "$2,400.00"),
+    (40, 690, "Sep 1"), (120, 690, "VISA DEBIT RETAIL  PURCHASE"), (360, 690, "30.00"), (525, 690, "2,370.00"),
     (120, 678, "PRESTO MOBI/SKC   624400000001"),
-    (120, 663, "PREAUTHORIZED DEBIT"), (350, 663, "2,550.00"), (530, 663, "-27.42"),
-    (120, 651, "Realstar Corp"),
-    (40, 636, "Sep 3"), (120, 636, "E-TRANSFER        011600000003"), (455, 636, "350.00"), (525, 636, "322.58"),
+    (120, 663, "PREAUTHORIZED DEBIT"), (350, 663, "2,400.00"), (530, 663, "-30.00"),
+    (120, 651, "Greenwin Corp"),
+    (40, 636, "Sep 3"), (120, 636, "E-TRANSFER        011600000003"), (455, 636, "350.00"), (525, 636, "320.00"),
     (120, 624, "Alex Sample"),
-    (120, 609, "E-TRANSFER        106100000005"), (360, 609, "350.00"), (530, 609, "-27.42"),
+    (120, 609, "E-TRANSFER        106100000005"), (360, 609, "350.00"), (530, 609, "-30.00"),
     (120, 597, "Sam Example"),
-    (120, 582, "VISA DEBIT RETAIL  PURCHASE"), (365, 582, "1.92"), (530, 582, "-29.34"),
+    (120, 582, "VISA DEBIT RETAIL  PURCHASE"), (365, 582, "1.92"), (530, 582, "-31.92"),
     (120, 570, "TIM HORTONS #24   624600000002"),
-    (40, 555, "Sep 4"), (120, 555, "E-TRANSFER        011600000004"), (445, 555, "1,384.20"), (520, 555, "1,354.86"),
+    (40, 555, "Sep 4"), (120, 555, "E-TRANSFER        011600000004"), (445, 555, "1,300.00"), (520, 555, "1,268.08"),
     (120, 543, "Payroll Co"),
-    (40, 520, "Sep 30"), (120, 520, "Closing balance"), (520, 520, "$1,354.86"),
+    (40, 520, "Sep 30"), (120, 520, "Closing balance"), (520, 520, "$1,268.08"),
 ]])
 
 
@@ -546,18 +546,18 @@ class SameDayPdfTests(TestCase):
         rows, _ = parse_statement("chequing.pdf", SAME_DAY_PDF)
         self.assertEqual([(r["date"], r["amount"]) for r in rows], [
             (date(2026, 9, 1), Decimal("-30.00")),
-            (date(2026, 9, 1), Decimal("-2550.00")),
+            (date(2026, 9, 1), Decimal("-2400.00")),
             (date(2026, 9, 3), Decimal("350.00")),
             (date(2026, 9, 3), Decimal("-350.00")),
             (date(2026, 9, 3), Decimal("-1.92")),
-            (date(2026, 9, 4), Decimal("1384.20")),
+            (date(2026, 9, 4), Decimal("1300.00")),
         ])
 
     def test_titles_lead_with_the_merchant(self):
         rows, _ = parse_statement("chequing.pdf", SAME_DAY_PDF)
         titles = [clean_title(r["description"]) for r in rows]
         self.assertEqual(titles, [
-            "Presto Mobi/Skc", "Realstar Corp", "E-Transfer Alex Sample",
+            "Presto Mobi/Skc", "Greenwin Corp", "E-Transfer Alex Sample",
             "E-Transfer Sam Example", "Tim Hortons", "E-Transfer Payroll Co",
         ])
 
