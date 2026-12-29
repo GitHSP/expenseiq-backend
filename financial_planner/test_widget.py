@@ -37,6 +37,25 @@ class WidgetTests(TestCase):
                          [("Pay", "Fri 13", "+$2,000"), ("Rent", "Sun 15", "−$900"), ("Phone", "Mar 20", "−$60")])
         self.assertEqual(len([p for p in w["view"]["medium"] if p["t"] == "row"]), 3)
 
+        look = w["look"]
+        items = [p for p in look["large"] if p["t"] == "item"]
+        self.assertEqual([(r["date"], r["name"], r["amount"], r["tone"]) for r in items[:3]],
+                         [("Fri 13", "Pay", "+$2,000.00", "pos"), ("Sun 15", "Rent", "$900.00", "text"),
+                          ("Mar 20", "Phone", "$60.00", "text")])
+        self.assertEqual(look["large"][-1]["amount"], "$40.00")
+        self.assertEqual(look["large"][-1]["note"], "Last month by now $25")
+        self.assertEqual(len(look["medium"][0]["right"]), 3)
+        self.assertEqual(look["medium"][0]["left"][-1]["text"], "$2,000.00 · Fri 13")
+
+    def test_nothing_set_up_still_draws(self):
+        look = build_widget(self.user, today=date(2026, 3, 10))["look"]
+        self.assertEqual(look["small"][-1], {"t": "label", "text": "Nothing due in the next month"})
+
+    def test_day_is_the_users_not_the_servers(self):
+        from datetime import datetime
+        with mock.patch("financial_planner.day_views.local_now", return_value=datetime(2026, 3, 10, 21, 0)):
+            self.assertEqual(build_widget(self.user)["today"], "2026-03-10")
+
     def test_key_reads_only_the_widget_and_can_be_replaced_or_turned_off(self):
         anon = APIClient()
         self.assertEqual(anon.get("/api/fp/widget/").status_code, 401)

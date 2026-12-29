@@ -24,6 +24,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .once import reading_facts
+
 
 class WidgetKey(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="widget_key")
@@ -45,11 +47,13 @@ def _money(v):
     return str(Decimal(v).quantize(Decimal("0.01")))
 
 
+@reading_facts()
 def build_widget(user, today=None):
     from expenses.models import Expense
     from .cashflow import build_cashflow
     from .reminders import _due_soon
-    today = today or timezone.localdate()
+    from .day_views import local_now
+    today = today or local_now(user).date()
 
     flow = build_cashflow(user, days=45, today=today)
     pay = next((e for e in flow["events"] if e["amount"] > 0), None)
@@ -82,6 +86,7 @@ def build_widget(user, today=None):
         "spent": {"month": _money(spent), "last_month_so_far": _money(before)},
     }
     data["view"] = layout(data, today)
+    data["look"] = look(data, today)
     return data
 
 
@@ -138,6 +143,50 @@ def layout(d, today):
         "large": [head, {"t": "kpis", "items": [balance, payday]}, {"t": "divider"},
                   {"t": "section", "text": "COMING UP"}, *rows[:8], {"t": "spacer"}, {"t": "divider"},
                   {"t": "kpis", "items": [spent_kpi, last_kpi]}, foot],
+    }
+
+
+# ── The newer look (scripts copied since December 2026) ─────────────
+# Same idea as `layout`, which older scripts still draw. Parts: head, figure,
+# cols, line, label, item, item2, short, mini, total, spacer.
+
+def _full(v, sign=False):
+    v = Decimal(v)
+    s = f"${abs(v):,.2f}"
+    return "−" + s if v < 0 else ("+" + s) if sign else s
+
+
+def _when(iso, today):
+    s = _day(iso, today)
+    return "Tomorrow" if s == "Tmrw" else s
+
+
+def look(d, today):
+    bal, pay = d["balance"], d["payday"]
+    low = Decimal(bal["lowest"])
+    low_day = _when(bal["lowest_date"], today) if bal["lowest_date"] else ""
+    balance = {"t": "figure", "label": "Balance", "value": _full(bal["now"]), "main": True,
+               "note": f"Short {_full(-low)} · {low_day}" if low < 0 else f"Lowest {_full(low)} · {low_day}",
+               "tone": "bad" if low < 0 else "muted"}
+    payday = {"t": "figure", "label": "Next pay", "value": _full(pay["amount"]) if pay else "—",
+              "note": _when(pay["date"], today) if pay else "None in 45 days", "tone": "muted"}
+    coming = sorted([{"date": b["date"], "name": b["label"], "amount": _full(b["amount"]), "tone": "text"} for b in d["bills"]]
+                    + [{"date": p["date"], "name": p["label"], "amount": _full(p["amount"], sign=True), "tone": "pos"} for p in d["pays"]],
+                    key=lambda x: (x["date"], x["tone"] == "text"))
+    rows = [{**c, "date": _when(c["date"], today)} for c in coming]
+
+    def items(kind, n):
+        return [{"t": kind, **r} for r in rows[:n]] or [{"t": "label", "text": "Nothing due in the next month"}]
+
+    head, line, spacer = {"t": "head"}, {"t": "line"}, {"t": "spacer"}
+    total = {"t": "total", "name": "Spent this month", "amount": _full(d["spent"]["month"]),
+             "note": f"Last month by now {_cash(d['spent']['last_month_so_far'])}"}
+    return {
+        "small": [head, balance, spacer, line, *items("short", 2)],
+        "medium": [{"t": "cols", "left": [head, balance, {"t": "mini", "label": "Next pay", "text": f"{payday['value']} · {payday['note']}" if pay else payday["note"]}],
+                    "right": items("item2", 3)}],
+        "large": [head, {"t": "cols", "left": [balance], "right": [payday]}, line,
+                  {"t": "label", "text": "Coming up"}, *items("item", 8), spacer, line, total],
     }
 
 
