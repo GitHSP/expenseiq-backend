@@ -1,5 +1,5 @@
 """
-Fetches weekly prices for the fund screener's watchlist from Alpha Vantage and sends
+Fetches weekly prices for the funds in investment accounts from Alpha Vantage and sends
 them to Glacier. Run by .github/workflows/fund-prices.yml (the server's free
 PythonAnywhere plan can't reach Alpha Vantage itself).
 

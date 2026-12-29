@@ -1,7 +1,7 @@
 """
-Fund screener: the funds and stocks the user is looking at (a watchlist they fill
-themselves), with figures worked out from each one's weekly prices: returns, how much
-it swings, its worst drop, and a risk level measured from those swings.
+Fund prices for the holdings in investment accounts, with figures worked out from each
+one's weekly prices: returns, how much it swings, its worst drop, payout yield, and a
+risk level measured from those swings.
 
 Past data only, never advice: the app doesn't pick funds or say what to buy.
 
@@ -13,13 +13,12 @@ back. Both need the X-Deploy-Key header (DEPLOY_KEY, as the deploy job).
 import math
 import re
 from datetime import date, timedelta
-from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -32,6 +31,7 @@ SYMBOL_RE = re.compile(r"^[A-Za-z0-9.\-]{1,20}$")
 
 
 class WatchFund(models.Model):
+    """The old fund screener's list. The screener was removed in December 2026; the rows are kept, unused."""
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="watch_funds")
     symbol = models.CharField(max_length=20)                 # Alpha Vantage's, e.g. XEQT.TRT
     name = models.CharField(max_length=120, blank=True, default="")
@@ -46,7 +46,7 @@ class WatchFund(models.Model):
 
 
 class FundPrices(models.Model):
-    """Weekly closes for a symbol, shared by everyone watching it (prices aren't personal)."""
+    """Weekly closes for a symbol, shared by everyone holding it (prices aren't personal)."""
     symbol = models.CharField(max_length=20, unique=True)
     name = models.CharField(max_length=120, blank=True, default="")
     currency = models.CharField(max_length=3, blank=True, default="")
@@ -149,70 +149,6 @@ def held_symbols():
     return out
 
 
-def fund_row(f, prices):
-    return {"id": f.id, "symbol": f.symbol, "name": f.name or (prices.name if prices else ""),
-            "currency": f.currency or (prices.currency if prices else ""),
-            "fee": str(f.fee) if f.fee is not None else None, "note": f.note,
-            "fetched_at": prices.fetched_at.isoformat() if prices and prices.fetched_at else None,
-            "adjusted": bool(prices and prices.adjusted),
-            "error": prices.error if prices else "",
-            "figures": figures(prices)}
-
-
-def watchlist(user):
-    funds = list(WatchFund.objects.filter(user=user))
-    prices = {p.symbol: p for p in FundPrices.objects.filter(symbol__in=[f.symbol for f in funds])}
-    return {"funds": [fund_row(f, prices.get(f.symbol)) for f in funds],
-            "levels": {"low": LOW, "high": HIGH},
-            "note": "Past prices only, not investment advice. Past returns don't predict future ones."}
-
-
-# ── the user's views ──
-
-class FundsView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def get(self, request):
-        return Response(watchlist(request.user))
-
-    def post(self, request):
-        symbol = str(request.data.get("symbol", "")).strip().upper()
-        if not SYMBOL_RE.match(symbol):
-            return Response({"detail": "Enter a symbol like XEQT.TRT (Toronto) or VTI (US)."}, status=status.HTTP_400_BAD_REQUEST)
-        fee = _fee(request.data.get("fee"))
-        if fee is False:
-            return Response({"detail": "The fee is a percentage like 0.20."}, status=status.HTTP_400_BAD_REQUEST)
-        f, created = WatchFund.objects.get_or_create(user=request.user, symbol=symbol)
-        if fee is not None:
-            f.fee = fee
-        f.note = str(request.data.get("note", f.note))[:200]
-        f.save()
-        FundPrices.objects.get_or_create(symbol=symbol)           # so the next job run fetches it
-        return Response(watchlist(request.user), status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
-
-
-class FundDetailView(APIView):
-    permission_classes = [IsAuthenticated]
-
-    def patch(self, request, pk):
-        f = WatchFund.objects.filter(user=request.user, pk=pk).first()
-        if f is None:
-            return Response(status=status.HTTP_404_NOT_FOUND)
-        if "fee" in request.data:
-            fee = _fee(request.data.get("fee"))
-            if fee is False:
-                return Response({"detail": "The fee is a percentage like 0.20."}, status=status.HTTP_400_BAD_REQUEST)
-            f.fee = fee
-        if "note" in request.data:
-            f.note = str(request.data.get("note") or "")[:200]
-        f.save()
-        return Response(watchlist(request.user))
-
-    def delete(self, request, pk):
-        WatchFund.objects.filter(user=request.user, pk=pk).delete()
-        return Response(watchlist(request.user))
-
-
 def _is_date(k):
     try:
         date.fromisoformat(k)
@@ -228,17 +164,6 @@ def _float(v):
         return 0.0
 
 
-def _fee(value):
-    """None (not given), a Decimal 0-10, or False (not a fee)."""
-    if value in (None, ""):
-        return None
-    try:
-        fee = Decimal(str(value)).quantize(Decimal("0.01"))
-    except Exception:
-        return False
-    return fee if Decimal("0") <= fee <= Decimal("10") else False
-
-
 # ── the GitHub job ──
 
 class FundFeedView(APIView):
@@ -251,9 +176,9 @@ class FundFeedView(APIView):
         from .deploy_views import _allowed
         if not _allowed(request):
             return Response(status=status.HTTP_404_NOT_FOUND)
-        watched = set(WatchFund.objects.values_list("symbol", flat=True)) | held_symbols()
+        held = held_symbols()
         now = timezone.now()
-        due = [p for p in FundPrices.objects.filter(symbol__in=watched)
+        due = [p for p in FundPrices.objects.filter(symbol__in=held)
                if p.fetched_at is None or now - p.fetched_at >= DUE_AFTER]
         due.sort(key=lambda p: p.fetched_at or now - timedelta(days=3650))
         return Response({"due": [{"symbol": p.symbol, "need_name": not p.name} for p in due[:MAX_PER_RUN]]})

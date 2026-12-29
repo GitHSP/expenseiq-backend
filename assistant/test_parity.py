@@ -180,11 +180,11 @@ class HandSetBalanceTests(TestCase):
 
 
 class NewToolsMatchThePagesTests(TestCase):
-    """The emergency fund, afford-to-invest and fund screener tools give what the pages show."""
+    """The emergency fund, afford-to-invest and investment tools give what the pages show."""
 
     def test_same_numbers(self):
         from financial_planner.models import EmergencyFund
-        from .tools import get_emergency_fund, get_fund_screener, get_invest_room
+        from .tools import get_emergency_fund, get_invest_room
         user = get_user_model().objects.create_user(email="nt@example.test", username="nt", password="x-Test-12345")
         api = APIClient()
         api.force_authenticate(user)
@@ -200,7 +200,6 @@ class NewToolsMatchThePagesTests(TestCase):
         self.assertEqual(tool["forecast"], page["forecast"])
         self.assertEqual(D(tool["balance"]), D(page["current_balance"]))
         self.assertEqual(D(get_invest_room(user)["safe_monthly"]), D(api.get("/api/fp/invest-room/").data["safe_monthly"]))
-        self.assertEqual(get_fund_screener(user)["funds"], api.get("/api/fp/funds/").data["funds"])
         from .tools import get_investments
         inv = get_investments(user, name="TFSA")["investments"][0]
         self.assertEqual(inv["holdings"]["rows"][0]["symbol"], "XBB.TRT")

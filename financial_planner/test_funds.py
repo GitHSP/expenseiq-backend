@@ -39,48 +39,30 @@ class FigureTests(TestCase):
 
 
 @override_settings(DEPLOY_KEY=KEY)
-class WatchlistAndFeedTests(TestCase):
+class FeedTests(TestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_user(username="f@example.com", email="f@example.com", password="pw-12345678")
         self.api = APIClient()
         self.api.force_authenticate(self.user)
 
-    def test_add_fetch_and_see_the_figures(self):
-        r = self.api.post("/api/fp/funds/", {"symbol": "xeqt.trt", "fee": "0.20"}, format="json")
-        self.assertEqual(r.status_code, 201)
-        self.assertEqual(r.data["funds"][0]["symbol"], "XEQT.TRT")
-        self.assertIsNone(r.data["funds"][0]["figures"])           # no prices yet
-        self.assertIn("not investment advice", r.data["note"])
-
+    def test_the_feed_serves_held_funds_only_and_needs_its_key(self):
+        WatchFund.objects.create(user=self.user, symbol="VTI")         # left from the old screener: not fetched
+        FundPrices.objects.create(symbol="VTI")
+        self.api.post("/api/fp/investments/", {
+            "kind": "portfolio", "name": "Test account", "currency": "CAD", "start_date": "2026-01-02",
+            "payment": "60", "holdings": [{"symbol": "XEQT.TRT", "target": 100}]}, format="json")
         job = APIClient()
         self.assertEqual(job.get("/api/fp/funds/feed/").status_code, 404)              # no key: hidden
         due = job.get("/api/fp/funds/feed/", HTTP_X_DEPLOY_KEY=KEY).data["due"]
         self.assertEqual(due, [{"symbol": "XEQT.TRT", "need_name": True}])
-        vals = [30 * 1.002 ** i for i in range(200)]
-        r = job.post("/api/fp/funds/feed/", {"symbol": "XEQT.TRT", "adjusted": True, "name": "iShares Core Equity",
-                                              "currency": "CAD", "weekly": weekly(vals)},
+        r = job.post("/api/fp/funds/feed/", {"symbol": "XEQT.TRT", "adjusted": True, "name": "Some Fund", "currency": "CAD",
+                                              "weekly": weekly([30 * 1.002 ** i for i in range(200)])},
                      format="json", HTTP_X_DEPLOY_KEY=KEY)
         self.assertEqual(r.data["weeks"], 200)
         self.assertEqual(job.get("/api/fp/funds/feed/", HTTP_X_DEPLOY_KEY=KEY).data["due"], [])   # fresh now
-
-        fund = self.api.get("/api/fp/funds/").data["funds"][0]
-        self.assertEqual((fund["name"], fund["currency"], fund["fee"]), ("iShares Core Equity", "CAD", "0.20"))
-        self.assertTrue(fund["adjusted"])
-        self.assertEqual(fund["figures"]["risk"], "low")
-
         # A week later it's due again.
         FundPrices.objects.update(fetched_at=timezone.now() - timedelta(days=7))
         self.assertEqual(len(job.get("/api/fp/funds/feed/", HTTP_X_DEPLOY_KEY=KEY).data["due"]), 1)
-
-    def test_bad_input_and_only_your_own_funds(self):
-        self.assertEqual(self.api.post("/api/fp/funds/", {"symbol": "no spaces!"}, format="json").status_code, 400)
-        self.assertEqual(self.api.post("/api/fp/funds/", {"symbol": "VTI", "fee": "abc"}, format="json").status_code, 400)
-        other = get_user_model().objects.create_user(username="o@example.com", email="o@example.com", password="pw-12345678")
-        theirs = WatchFund.objects.create(user=other, symbol="VTI")
-        self.assertEqual(self.api.patch(f"/api/fp/funds/{theirs.id}/", {"fee": "0.03"}, format="json").status_code, 404)
-        self.api.delete(f"/api/fp/funds/{theirs.id}/")
-        self.assertTrue(WatchFund.objects.filter(pk=theirs.id).exists())
-        self.assertEqual(self.api.get("/api/fp/funds/").data["funds"], [])
 
     def test_the_job_script_sends_prices_and_prints_no_symbols(self):
         import io
@@ -155,7 +137,7 @@ class HoldingsTests(TestCase):
         self.assertEqual(res.status_code, 201, res.data)
         self.assertEqual(res.data["holdings"][0]["symbol"], "SAV.TRT")
 
-        # The price job is asked for both, with no screener entry needed.
+        # The price job is asked for both.
         due = self.api.get("/api/fp/funds/feed/", HTTP_X_DEPLOY_KEY=KEY).data["due"]
         self.assertEqual({d["symbol"] for d in due}, {"SAV.TRT", "BND.TRT"})
 

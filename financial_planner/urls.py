@@ -62,9 +62,7 @@ urlpatterns = [
     path('shortfall/<int:pk>/',             views.ShortfallView.as_view(),            name='fp-shortfall-change'),
     path('premium-check/',                  views.PremiumCheckView.as_view(),         name='fp-premium-check'),
     path('invest-room/',                    views.InvestRoomView.as_view(),           name='fp-invest-room'),
-    path('funds/',                          funds.FundsView.as_view(),                name='fp-funds'),
     path('funds/feed/',                     funds.FundFeedView.as_view(),             name='fp-funds-feed'),
-    path('funds/<int:pk>/',                 funds.FundDetailView.as_view(),           name='fp-fund-detail'),
 
     # ── Checklist ──
     path('plans/<int:plan_id>/checklist/', views.ChecklistItemListCreateView.as_view(),  name='fp-checklist-list'),

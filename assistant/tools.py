@@ -1112,13 +1112,6 @@ def get_invest_room(user, **kwargs):
                     "General information, never a recommendation of what to buy.")}
 
 
-def get_fund_screener(user, **kwargs):
-    """The funds the user is watching, with figures from their own past weekly prices."""
-    from financial_planner.funds import watchlist
-    w = watchlist(user)
-    return {"ok": True, **w}
-
-
 def get_review(user, **kwargs):
     """Review: duplicates, statement rows not counted, and merchants needing a category or a decision."""
     from expenses.review import analyse
@@ -2099,7 +2092,7 @@ TOOL_HANDLERS = {
     "get_cash_flow": get_cash_flow, "get_india_transfers": get_india_transfers,
     "get_debt_outlook": get_debt_outlook, "get_net_worth": get_net_worth, "get_savings_overview": get_savings_overview,
     "show_chart": show_chart, "plan_vacation": plan_vacation,
-    "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room, "get_fund_screener": get_fund_screener,
+    "get_emergency_fund": get_emergency_fund, "get_invest_room": get_invest_room,
     "check_premiums": check_premiums,
     "make_debt_plan": make_debt_plan, "get_forecast": get_forecast, "get_review": get_review, "resolve_review": resolve_review, "check_categories": check_categories, "accept_category_suggestions": accept_category_suggestions, "get_shortfall": get_shortfall, "fix_shortfall": fix_shortfall, "undo_shortfall_fix": undo_shortfall_fix,
     "get_pay_hours": get_pay_hours, "set_pay_hours": set_pay_hours,
@@ -2577,13 +2570,6 @@ TOOL_SCHEMAS = [
         "description": ("How much is free to invest each month after the plan (the Invest page): the Planner's and the "
                         "statements' left over, the safe figure, the emergency fund and high-rate debts worth weighing "
                         "first. General information only: never say what to buy."),
-        "input_schema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "get_fund_screener",
-        "description": ("The fund screener: funds and stocks the user is watching, each with its past returns (1, 3, 5 "
-                        "years), yearly swings, worst drop, payout yield and a Low/Medium/High risk level measured from "
-                        "past prices. Past data only, never a recommendation."),
         "input_schema": {"type": "object", "properties": {}},
     },
     {

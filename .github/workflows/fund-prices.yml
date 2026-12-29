@@ -1,5 +1,5 @@
-# Fund prices: once a day, fetches weekly prices from Alpha Vantage for the funds on the
-# fund screener's watchlist that are due (new, or a week old) and sends them to Glacier.
+# Fund prices: once a day, fetches weekly prices from Alpha Vantage for the funds in
+# investment accounts that are due (new, or a week old) and sends them to Glacier.
 # Needs the repository secrets ALPHAVANTAGE_KEY (a free key) and DEPLOY_KEY.
 # The log shows counts only. Run it by hand from the Actions tab after adding a fund.
 name: Fund prices
