@@ -163,6 +163,46 @@ class SuggestionsTests(Base):
         self.assertIn("final", facts["last_month"]["status"])
         self.assertEqual(facts["last_month"]["income"], "CA$3,000")
 
+    # ── what each amount is made of ──
+
+    def adds_up(self, w):
+        for g in w["groups"]:
+            self.assertEqual(sum(Decimal(p["amount"]) for p in g["parts"]), Decimal(g["amount"]), g["key"])
+            for p in g["parts"]:
+                if p["rows"]:
+                    self.assertEqual(sum(Decimal(r["amount"]) for r in p["rows"]), Decimal(p["amount"]))
+        self.assertEqual(sum(Decimal(p["amount"]) for p in w["income_parts"]), Decimal(w["income"]))
+
+    def test_the_parts_add_up_to_every_amount(self):
+        self.months_of_spending(clothes="40.00")
+        self.plan()
+        self.plan(month=9, ticked=True)
+        st = self.chq.statements.first()
+        self.tx(st, date(2026, 9, 15), "Visa payment", "-650.00", "Credit card payment", kind="expense")
+        self.tx(st, date(2026, 9, 16), "Money transfer", "-250.00", "Abroad Expense", kind="expense")
+        self.tx(st, date(2026, 9, 17), "Shirt", "-35.50", "Clothing & Shopping", kind="expense")
+        now, then = self.get()["where"], self.api.get(URL, {"month": "2026-09"}).data["where"]
+        self.adds_up(now)
+        self.adds_up(then)
+        bills = self.group({"where": then}, "bills")
+        rent = next(p for p in bills["parts"] if p["label"] == "Housing")["rows"][0]
+        self.assertEqual((rent["date"], rent["title"], rent["amount"], rent["account"]), ("2026-09-02", "Rent", "1200.00", "Bank Chequing"))
+        self.assertEqual([m["month"] for m in bills["usual_from"]], ["2026-08", "2026-07", "2026-06"])
+        self.assertIn("Loan and savings paid from it", [p["label"] for p in self.group({"where": then}, "india")["parts"]])
+        labels = [p["label"] for p in self.group({"where": now}, "bills")["parts"]]
+        self.assertEqual(labels, ["Rent", "Phone", "Everyday spending, estimated"])
+
+    def test_refunds_and_premiums_still_add_up(self):
+        self.months_of_spending()
+        st = self.chq.statements.first()
+        self.tx(st, date(2026, 9, 17), "Shirt refund", "35.50", "Clothing & Shopping", kind="expense")
+        self.tx(st, date(2026, 9, 18), "Life premium", "-50.00", "Insurance", kind="expense")
+        rec = RecurringItem.objects.create(user=self.user, label="Life", amount=Decimal("80"))
+        Investment.objects.create(user=self.user, name="Life", kind="insurance", currency="CAD", recurring_item=rec, start_date=date(2026, 1, 1))
+        w = self.api.get(URL, {"month": "2026-09"}).data["where"]
+        self.adds_up(w)
+        self.assertEqual(self.group({"where": w}, "bills")["amount"], "1560.00")
+
     # ── targets ──
 
     def test_savings_never_start_below_what_they_are(self):

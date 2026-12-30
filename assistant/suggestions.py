@@ -60,6 +60,37 @@ def _day(iso):
 
 
 # ── Where the income goes ─────────────────────────────
+#
+# Every amount comes with its parts ({"label", "amount", "note", "rows"}), which add up to
+# it, so tapping it on the page shows what it's made of.
+
+def _part(label, amount, note="", rows=()):
+    return {"label": label, "amount": Decimal(amount), "note": note, "rows": list(rows)}
+
+
+def _total(parts):
+    return sum((p["amount"] for p in parts), D0)
+
+
+def _at_least_zero(parts):
+    """Refunds can outweigh what was spent: the part then counts as nothing."""
+    total = _total(parts)
+    return parts + [_part("Refunds were more than the spending", -total, "Counted as 0")] if total < 0 else parts
+
+
+def _json(parts):
+    return [{**p, "amount": _money(p["amount"])} for p in parts]
+
+
+def _of_category(f, category, label=None):
+    """One category of a month's statements as a part, with its transactions, or nothing."""
+    rows = sorted((l for l in f["lines"] if l["part"] == category), key=lambda l: l["date"])
+    if not rows:
+        return []
+    return [_part(label or category, sum((l["value"] for l in rows), D0), "", [
+        {"date": l["date"].isoformat(), "title": l["title"], "account": l["account"], "amount": _money(l["value"]),
+         "of": _money(abs(l["amount"])) if abs(l["value"]) != abs(l["amount"]) else None} for l in rows])]
+
 
 def _group(item, invest):
     """Which part of the page a Planner payment belongs to. A payment in rupees toward a
@@ -77,49 +108,61 @@ def _group(item, invest):
 
 
 def _planner_month(user, ym, invest, ticked_only):
-    """({group: CAD, "by_card": what goes on a card instead of leaving the bank, "abroad":
-    the debts and savings paid in rupees}) from that month's checklist, or None with
-    nothing (ticked) in it."""
+    """{group: parts, "by_card": CAD that goes on a card instead of leaving the bank,
+    "abroad": {"debt"/"savings": parts paid in rupees}} from that month's checklist, or None
+    with nothing (ticked) in it."""
     from financial_planner.models import ChecklistItem
     y, m = (int(x) for x in ym.split("-"))
     items = ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=y, monthly_plan__month=m)\
         .exclude(category="income").select_related("recurring_item")
     if ticked_only:
         items = items.filter(is_completed=True)
-    out, any_item = {**{g: D0 for g, _ in GROUPS}, "by_card": D0, "abroad": D0}, False
+    out, any_item = {**{g: [] for g, _ in GROUPS}, "by_card": D0, "abroad": {"debt": [], "savings": []}}, False
     for i in items:
         any_item = True
         amount = (i.paid_amount if i.is_completed and i.paid_amount is not None else i.amount) or D0
         if i.recurring_item_id and i.recurring_item.paid_by_card:
             out["by_card"] += amount
             continue
+        if not amount:
+            continue
         group = _group(i, invest)
-        out[group] += amount
+        due = f"due {date(y, m, 1):%b} {i.due_day}" if i.due_day else ""
+        part = _part(i.label, amount, ", ".join(x for x in ("In the Planner", due, "ticked" if i.is_completed else "") if x))
+        out[group].append(part)
         if group in ("debt", "savings") and i.original_currency == "INR":
-            out["abroad"] += amount
-            out[f"abroad_{group}"] = out.get(f"abroad_{group}", D0) + amount
+            out["abroad"][group].append(part)
     return out if any_item else None
 
 
 def _actual(user, ym, f, invest, premiums):
-    """A month as the statements show it: {"income", group: CAD, "you_on_cards"}. Savings are
-    the Planner's ticks (a transfer to savings isn't spending on a statement), and None
-    with nothing ticked."""
-    cats = dict(f["categories"])
-    card, loans = cats.pop("Credit card payment", D0), cats.pop("Loan & BNPL Payments", D0)
-    abroad = cats.pop("Abroad Expense", D0)
-    you = sum((cats.pop(c, D0) for c in PERSONAL), D0)
-    if premiums and cats.get("Insurance"):
-        cats["Insurance"] -= min(cats["Insurance"], premiums)
-    shares = f["spent_before_shares"] - f["spent"]          # what roommates paid back, when it isn't in the bills
+    """A month as the statements show it: {"month", "income", group: parts, "you_on_cards"}.
+    Savings are the Planner's ticks (a transfer to savings isn't spending on a statement),
+    and None with nothing ticked."""
+    names = sorted(f["categories"], key=lambda c: -f["categories"][c])
+    apart = ("Credit card payment", "Loan & BNPL Payments", "Abroad Expense", *PERSONAL)
+    bills = [p for c in names if c not in apart for p in _of_category(f, c)]
+    insured = min(max(f["categories"].get("Insurance", D0), D0), premiums)
+    if insured:
+        bills.append(_part("Premiums that count as savings", -insured, "Taken off here, so they aren't counted twice"))
+    shares = f["spent_before_shares"] - f["spent"]          # when it isn't in the bills already
+    if shares:
+        bills.append(_part("Paid back by roommates", -shares, "Their share of the bills"))
+    you = _at_least_zero([p for c in PERSONAL for p in _of_category(f, c)])
+    abroad = _of_category(f, "Abroad Expense", "Money sent abroad")
     ticked = _planner_month(user, ym, invest, ticked_only=True)
-    out = {"income": f["income"], "bills": max(sum(cats.values(), D0) - shares, D0), "you": max(you, D0),
-           "debt": card + loans, "savings": None, "india": abroad,
-           "you_on_cards": max(sum((f["where"].get(c, D0) for c in PERSONAL), D0) - you, D0)}
+    out = {"month": ym, "income": _of_category(f, "income", "Income"), "bills": _at_least_zero(bills), "you": you, "savings": None,
+           "debt": _at_least_zero(_of_category(f, "Credit card payment", "Card payments") + _of_category(f, "Loan & BNPL Payments", "Loan payments")),
+           "india": _at_least_zero(abroad),
+           "you_on_cards": max(sum((f["where"].get(c, D0) for c in PERSONAL), D0) - _total(you), D0)}
     if ticked:                                              # what the money sent to India paid for
-        out["debt"] += ticked.get("abroad_debt", D0)
+        out["debt"] = out["debt"] + ticked["abroad"]["debt"]
         out["savings"] = ticked["savings"]
-        out["india"] = max(abroad - ticked["abroad"], D0) if abroad else ticked["india"]
+        paid = min(_total(ticked["abroad"]["debt"] + ticked["abroad"]["savings"]), max(_total(abroad), D0))
+        if abroad:
+            out["india"] = _at_least_zero(abroad + ([_part("Loan and savings paid from it", -paid, "Counted under Debt payments and Savings")] if paid else []))
+        else:
+            out["india"] = ticked["india"]
     return out
 
 
@@ -132,25 +175,28 @@ def _premiums(user):
 
 
 def _usual(months):
-    """The average of actual months (_actual): {"income", group: CAD or None, "months": n}, or None."""
-    months = [m for m in months if m["income"] > 0][:USUAL_MONTHS]
+    """The average of actual months (_actual): {"income", group: CAD or None, "months": those used}, or None."""
+    months = [m for m in months if _total(m["income"]) > 0][:USUAL_MONTHS]
     if not months:
         return None
     def average(g):
-        known = [m[g] for m in months if m[g] is not None]
+        known = [_total(m[g]) for m in months if m[g] is not None]
         return sum(known, D0) / len(known) if known else None
-    return {"months": len(months), **{g: average(g) for g in ("income", "you_on_cards", *(g for g, _ in GROUPS))}}
+    return {"months": months, "you_on_cards": sum((m["you_on_cards"] for m in months), D0) / len(months),
+            **{g: average(g) for g in ("income", *(g for g, _ in GROUPS))}}
 
 
 def _income(user, ym, today):
-    """A month's income: what came in and what's still expected."""
-    from django.db.models import Sum
+    """A month's income as parts: what came in, and what's still expected."""
     from expenses.models import Income
     from financial_planner.pay_hours import still_expected
     y, m = (int(x) for x in ym.split("-"))
-    got = Income.objects.filter(user=user, date__year=y, date__month=m).aggregate(t=Sum("amount"))["t"] or D0
-    due = sum((Decimal(r["amount"]) for r in still_expected(user, y, m, today)), D0)
-    return Decimal(got), due
+    got = [_part(i.title, i.amount, f"Received {_day(i.date)}")
+           for i in Income.objects.filter(user=user, date__year=y, date__month=m).order_by("date", "id")]
+    due = [_part(r["label"], r["amount"], (f"Expected {_day(r['date'])}" if r["date"] else "Expected")
+                 + (f", from {r['hours']} hours" if r["from_hours"] else ""))
+           for r in still_expected(user, y, m, today)]
+    return got, due
 
 
 def _percents(amounts, income):
@@ -210,24 +256,32 @@ def where_it_goes(user, today, ym=None):
 
     # What was expected: the Planner's payments and the usual everyday spending on top.
     planned = _planner_month(user, ym, invest, ticked_only=False)
-    expected = {g: (planned or {}).get(g, D0) for g, _ in GROUPS}
+    parts = {g: list((planned or {}).get(g, [])) for g, _ in GROUPS}
     everyday = D0
     if usual:                                   # groceries and the like, which the Planner may leave out
-        everyday = max(usual["bills"] - expected["bills"], D0).quantize(Decimal("0.01"))
-        expected["bills"] += everyday
-        expected["you"] = max(expected["you"], usual["you"].quantize(Decimal("0.01")))
+        in_plan = _total(parts["bills"])
+        everyday = max(usual["bills"] - in_plan, D0).quantize(Decimal("0.01"))
+        if everyday:
+            parts["bills"].append(_part("Everyday spending, estimated", everyday,
+                                        f"You usually spend about {_cad(usual['bills'])} here, and {_cad(in_plan)} is in the Planner"))
+        more = (usual["you"] - _total(parts["you"])).quantize(Decimal("0.01"))
+        if more > 0:
+            parts["you"].append(_part("Your usual spending on yourself, estimated", more, "Clothes, personal care and fun paid from the bank"))
+    expected = {g: _total(p) for g, p in parts.items()}
 
     if final:
-        got, due = real["income"], D0
-        amounts = {g: real[g] if real[g] is not None else D0 for g, _ in GROUPS}
+        got, due = real["income"], []
+        parts = {g: real[g] or [] for g, _ in GROUPS}
         on_cards = real["you_on_cards"]
     else:
         got, due = _income(user, ym, today)
-        amounts, on_cards = expected, usual["you_on_cards"] if usual else D0
-    income = got + due
-    out = {"income": _money(income), "received": _money(got), "still_expected": _money(due),
+        on_cards = usual["you_on_cards"] if usual else D0
+    amounts = {g: _total(p) for g, p in parts.items()}
+    income = _total(got + due)
+    out = {"income": _money(income), "received": _money(_total(got)), "still_expected": _money(_total(due)),
+           "income_parts": _json(got + due),
            "final": final, "statements": state if state in ("full", "part") else "none",
-           "everyday": _money(D0 if final else everyday), "usual_months": usual["months"] if usual else 0,
+           "everyday": _money(D0 if final else everyday), "usual_months": len(usual["months"]) if usual else 0,
            "on_cards": _money(D0 if final or not planned else planned["by_card"]), "you_on_cards": _money(on_cards),
            "savings_not_ticked": final and real["savings"] is None,
            "groups": [], "left": None, "targets": None, "own_targets": False}
@@ -249,7 +303,9 @@ def where_it_goes(user, today, ym=None):
         t = targets.get(g) if not final or out["own_targets"] else None
         out["groups"].append({"key": g, "name": name, "amount": _money(amounts[g]), "percent": share[g],
                               "usual_percent": before.get(g), "target": t, "rule": RULE.get(g) if t is not None else None,
-                              "expected": _money(expected[g]) if final and planned else None})
+                              "expected": _money(expected[g]) if final and planned else None, "parts": _json(parts[g]),
+                              "usual_from": [{"month": m["month"], "amount": _money(_total(m[g])), "income": _money(_total(m["income"]))}
+                                             for m in usual["months"] if m[g] is not None] if usual else []})
     out.update(left={"amount": _money(left), "percent": share["left"]}, targets=targets)
     return out
 

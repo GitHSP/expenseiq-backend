@@ -75,6 +75,7 @@ def _month_figures(user, ym, until=None):
     income = spent = contributions = D0
     cats, merchants, names = defaultdict(lambda: D0), defaultdict(lambda: D0), {}
     interest = fees = D0
+    lines = []                                # what each total is made of (Suggestions shows it)
     for r in _rows(user, start, end):
         if (r["amount"] > 0 and r["account_kind"] != "credit_card" and shared
                 and any(m in f"{r['title']} {r['description']}".lower() for m in shared)):
@@ -96,6 +97,7 @@ def _month_figures(user, ym, until=None):
             text = f"{r['title']} {r['description']}"
             if counts_as_income(r.get("kind"), text, words, saved_only):
                 income += r["amount"]
+                lines.append({**r, "part": "income", "value": r["amount"]})
                 continue
             if deposit_class(text, words) != "refund":
                 continue                            # money in that isn't income (a friend, own transfer)
@@ -115,6 +117,7 @@ def _month_figures(user, ym, until=None):
                 value = share                      # the user's part of a shared bill
         spent += value
         cats[r["category"] or "Uncategorised"] += value
+        lines.append({**r, "part": r["category"] or "Uncategorised", "value": value})
         key = merchant_group(r["title"])
         merchants[key] += value
         names.setdefault(key, r["title"])
@@ -122,7 +125,7 @@ def _month_figures(user, ym, until=None):
     # what others paid back when no share is set.
     return {"income": income, "spent": spent - (D0 if at_share else contributions), "spent_before_shares": spent,
             "categories": cats, "merchants": merchants, "names": names,
-            "interest": interest, "fees": fees, "contributions": contributions}
+            "interest": interest, "fees": fees, "contributions": contributions, "lines": lines}
 
 
 def monthly_review(user, month=None, **kwargs):
