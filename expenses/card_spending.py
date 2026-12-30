@@ -30,6 +30,8 @@ D0 = Decimal("0")
 CARD_RE = re.compile(r"\bVISA\b|MASTERCARD|\bAMEX\b|AMERICAN EXPRESS|\bMBNA\b|CREDIT CARD|\bCARD\b|"
                      r"CAPITAL ONE|TRIANGLE|ROGERS BANK|\bPC ?FINANCIAL\b|NEO ?FINANCIAL", re.I)
 PAYMENT_RE = re.compile(r"\bPAYMENT\b|\bPAIEMENT\b|\bPMT\b|\bPYMT\b", re.I)
+# "INTERNET BILL PAY VISA, SCOTIABANK": a card paid through online banking, without the word payment.
+BILL_PAY_CARD_RE = re.compile(r"\bBILL ?PAY(?:MENT)?\b.{0,25}?(?:\bVISA\b(?! DEBIT)|MASTERCARD|\bAMEX\b|AMERICAN EXPRESS|\bMBNA\b)", re.I)
 DEBIT_RE = re.compile(r"VISA DEBIT|DEBIT CARD|DEBIT PURCHASE|\bPOS\b", re.I)
 
 
@@ -62,7 +64,7 @@ def which_card(tx, cards, credits):
     if tx.kind == "transfer":
         return bool(card or CARD_RE.search(text)), card
     # Not marked as a transfer when imported: it needs to read like a payment too.
-    if (named or CARD_RE.search(text)) and PAYMENT_RE.search(text):
+    if BILL_PAY_CARD_RE.search(text) or ((named or CARD_RE.search(text)) and PAYMENT_RE.search(text)):
         return True, card
     return credited is not None and bool(PAYMENT_RE.search(text)), card
 
@@ -99,6 +101,24 @@ def card_rows_to_move(user):
     return (StatementTransaction.objects.filter(user=user, account__kind="credit_card",
                                                 kind__in=("expense", "skipped", "duplicate"))
             .select_related("expense"))
+
+
+def refile_bill_payments(user):
+    """Payments to a card that were saved as an ordinary bill ("INTERNET BILL PAY VISA")
+    become card payments. Returns how many."""
+    rows = [tx for tx in StatementTransaction.objects.filter(user=user, amount__lt=0, kind="expense", expense__isnull=False)
+            .exclude(account__kind="credit_card").exclude(expense__category=CATEGORY).select_related("expense")
+            if BILL_PAY_CARD_RE.search(tx.description or tx.title)]
+    if not rows:
+        return 0
+    cards, credits = _cards(user), _credits(user)
+    for tx in rows:
+        card = which_card(tx, cards, credits)[1]
+        tx.expense.title = f"{card_name(card)} payment"[:255] if card else "Credit card payment"
+        tx.expense.category = tx.category = CATEGORY
+        tx.expense.save(update_fields=["title", "category"])
+        tx.save(update_fields=["category"])
+    return len(rows)
 
 
 def _closest(pending, amount, day, used):
@@ -144,6 +164,7 @@ def sync(user):
             Expense.objects.filter(id__in=used).delete()
             stats["temporary_removed"] += len(used)
 
+        stats["refiled"] = refile_bill_payments(user)
         created = []
         for tx, card in bank_payments(user):
             title = f"{card_name(card)} payment" if card else "Credit card payment"

@@ -136,7 +136,7 @@ def payments_since(account, after):
     found = []
     for tx in rows:
         text = f"{tx.description} {tx.title}".upper()
-        if any(w in text for w in words) and (tx.kind == "transfer" or "PAYMENT" in text or "CARD" in text):
+        if any(w in text for w in words) and (tx.kind == "transfer" or "PAYMENT" in text or "BILL PAY" in text or "CARD" in text):
             found.append(tx)
     return found
 

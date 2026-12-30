@@ -180,7 +180,9 @@ def _actual(user, ym, f, invest, premiums):
     names = sorted(f["categories"], key=lambda c: -f["categories"][c])
     apart = ("Credit card payment", "Loan & BNPL Payments", "Abroad Expense", *PERSONAL)
     bills = [p for c in names if c not in apart for p in _of_category(f, c)]
-    insured = min(max(sum((l["value"] for l in rest if l["part"] == "Insurance"), D0), D0), premiums)
+    # Insurance that's a bill in the Planner (a tenant's policy) isn't a premium that saves.
+    just_bills = {p["amount"] for p in ticked["bills"]} if ticked else set()
+    insured = min(max(sum((l["value"] for l in rest if l["part"] == "Insurance" and l["value"] not in just_bills), D0), D0), premiums)
     if insured:
         bills.append(_part("Premiums that count as savings", -insured, "Taken off here, so they aren't counted twice"))
     shares = f["spent_before_shares"] - f["spent"]          # when it isn't in the bills already

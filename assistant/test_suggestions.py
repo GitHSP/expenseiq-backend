@@ -249,6 +249,20 @@ class SuggestionsTests(Base):
         self.assertFalse(w["savings_not_ticked"])
         self.assertEqual(self.group({"where": w}, "savings")["amount"], "100.00")
 
+    def test_tenant_insurance_stays_a_bill_next_to_a_premium_that_saves(self):
+        self.months_of_spending()
+        plan = self.plan(month=9, ticked=True)
+        ChecklistItem.objects.create(monthly_plan=plan, label="Tenant cover", amount=Decimal("4.98"), category="fixed_expense",
+                                     due_day=17, is_completed=True)
+        rec = RecurringItem.objects.create(user=self.user, label="Life", amount=Decimal("120"))
+        Investment.objects.create(user=self.user, name="Life", kind="insurance", currency="CAD", recurring_item=rec, start_date=date(2026, 1, 1))
+        st = self.chq.statements.first()
+        self.tx(st, date(2026, 9, 17), "Tenant cover", "-4.98", "Insurance", kind="expense")
+        self.tx(st, date(2026, 9, 18), "Life premium", "-85.00", "Insurance", kind="expense")
+        w = self.api.get(URL, {"month": "2026-09"}).data["where"]
+        self.adds_up(w)
+        self.assertEqual(self.group({"where": w}, "bills")["amount"], "1564.98")
+
     # ── targets ──
 
     def test_savings_never_start_below_what_they_are(self):

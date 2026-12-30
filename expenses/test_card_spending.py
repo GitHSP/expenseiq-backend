@@ -1,4 +1,5 @@
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -45,6 +46,38 @@ class CardSpendingTests(TestCase):
             ("2026-11-14", "MB-CREDIT CARD/LOC PAY. BANK VISA", "-300.00", "transfer", None),
             ("2026-11-20", "TRANSFER TO SAVINGS", "-100.00", "transfer", None),
         ])
+
+    def test_a_card_paid_as_an_online_bill_is_a_card_payment(self):
+        self.statement("chq-nov.pdf", "chequing", "Chequing", "2026-11-01", "2026-11-30", [
+            ("2026-11-13", "INTERNET BILL PAY VISA, SOMEBANK", "-50.00", "skipped", ("expense", "Bills & Utilities")),
+            ("2026-11-14", "INTERNET BILL PAY MASTERCARD, OTHER", "-30.00", "skipped", ("expense", "Bills & Utilities")),
+            ("2026-11-15", "INTERNET BILL PAY HYDRO", "-60.00", "skipped", ("expense", "Bills & Utilities")),
+        ])
+        got = {e.amount: e.category for e in Expense.objects.filter(user=self.user)}
+        self.assertEqual(got, {Decimal("50.00"): CATEGORY, Decimal("30.00"): CATEGORY, Decimal("60.00"): "Bills & Utilities"})
+        self.assertEqual(sync(self.user)["refiled"], 0)
+
+    def test_the_cleanup_fixes_rows_imported_before(self):
+        from importlib import import_module
+        from django.apps import apps
+        self.statement("chq-nov.pdf", "chequing", "Chequing", "2026-11-01", "2026-11-30", [
+            ("2026-11-13", "INTERNET BILL PAY VISA, SOMEBANK", "-50.00", "skipped", ("expense", "Bills & Utilities")),
+            ("2026-11-30", "COFFEE SHOP", "-1.92", "skipped", ("expense", "Food & Dining")),
+        ])
+        for m in (Expense, StatementTransaction):
+            m.objects.filter(user=self.user, category=CATEGORY).update(category="Bills & Utilities")
+            m.objects.filter(user=self.user, title="Coffee Shop").update(title="Coffee Shop Statement Nov 1 to Nov 30, 2026")
+        with patch("builtins.print"):
+            import_module("expenses.migrations.0025_bill_pay_to_cards").forwards(apps, None)
+        self.assertEqual(set(Expense.objects.filter(user=self.user).values_list("category", flat=True)), {CATEGORY, "Food & Dining"})
+        self.assertTrue(Expense.objects.filter(title="Coffee Shop").exists())
+
+    def test_how_new_rows_are_read(self):
+        from .statement_import import TRANSFER_PATTERNS, clean_title
+        self.assertTrue(TRANSFER_PATTERNS.search("INTERNET BILL PAY VISA, SOMEBANK"))
+        self.assertFalse(TRANSFER_PATTERNS.search("INTERNET BILL PAY HYDRO"))
+        self.assertFalse(TRANSFER_PATTERNS.search("BILL PAY VISA DEBIT SHOP"))
+        self.assertEqual(clean_title("COFFEE SHOP Statement Nov 1 to Nov 30, 2026"), "Coffee Shop")
 
     def test_card_purchases_are_not_expenses_and_the_payment_is(self):
         res = self.upload_month()

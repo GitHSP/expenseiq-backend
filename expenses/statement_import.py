@@ -102,9 +102,13 @@ GENERIC_PREFIX = re.compile(
 )
 
 
+# A statement's page footer glued to the last row of the page.
+PAGE_FOOTER = re.compile(r"\s+(?:account )?statement [a-z]{3,9}\.? \d{1,2} to [a-z]{3,9}\.? \d{1,2},? \d{4}.*$", re.IGNORECASE)
+
+
 def clean_title(text):
     """'VISA DEBIT RETAIL PURCHASE TIM HORTONS #24 624600000002' -> 'Tim Hortons'."""
-    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    t = PAGE_FOOTER.sub("", re.sub(r"\s+", " ", str(text or "")).strip())
     stripped = GENERIC_PREFIX.sub("", t)
     if len(stripped) >= 3:
         t = stripped
@@ -316,6 +320,7 @@ TRANSFER_PATTERNS = re.compile(
     r"payment.{0,10}thank you|paiement.{0,10}merci|payment received|"
     r"^installment plan for|^tfr\b|(?<!e-)(?<!e)\btransfer (to|from)\b|online transfer|internet transfer|"
     r"credit card payment|mb-credit card|"
+    r"bill ?pay(ment)?\b.{0,25}(\bvisa\b(?! debit)|mastercard|american express|amex|mbna)|"
     r"(payment|pmt|pymt).{0,20}(visa|mastercard|mbna|amex)|"
     r"(visa|mastercard|mbna|amex).{0,20}(payment|pmt|pymt)",
     re.IGNORECASE,
