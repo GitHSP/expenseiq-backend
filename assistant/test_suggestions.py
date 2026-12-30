@@ -203,6 +203,52 @@ class SuggestionsTests(Base):
         self.adds_up(w)
         self.assertEqual(self.group({"where": w}, "bills")["amount"], "1560.00")
 
+    # ── savings that aren't linked to an investment ──
+
+    def savings_items(self, month, ticked=False):
+        plan = MonthlyPlan.objects.get(user=self.user, year=2026, month=month)
+        for label, amount, day in (("Test TFSA Investment (16)", 25, 16), ("Broker RD (11)", 100, 11)):
+            rec = RecurringItem.objects.create(user=self.user, label=label, amount=Decimal(amount), is_active=False)
+            ChecklistItem.objects.create(monthly_plan=plan, label=label, amount=Decimal(amount), category="fixed_expense",
+                                         recurring_item=rec, due_day=day, is_completed=ticked)
+
+    def test_a_tfsa_and_an_rd_are_savings_by_name(self):
+        self.plan()
+        self.savings_items(10)
+        d = self.get()
+        self.assertEqual(self.group(d, "savings")["amount"], "525.00")
+        self.assertEqual(self.group(d, "bills")["amount"], "1260.00")
+
+    def test_what_counts_as_savings_by_name(self):
+        for name in ("iA TFSA (Dec 16)", "Wealthsimple RD", "My RRSP", "Mutual fund", "Holiday savings"):
+            self.assertTrue(S.SAVING_RE.search(name), name)
+        for name in ("Rent 12 King Rd", "Tenant Insurance", "Gym Fee", "Card payment", "Phone"):
+            self.assertFalse(S.SAVING_RE.search(name), name)
+
+    def test_savings_on_a_statement_are_not_bills_and_not_counted_twice(self):
+        self.months_of_spending()
+        self.plan()
+        self.plan(month=9, ticked=True)
+        self.savings_items(9, ticked=True)
+        st = self.chq.statements.first()
+        self.tx(st, date(2026, 9, 16), "Some Company", "-25.00", "Insurance", kind="expense")      # the TFSA, by its amount
+        self.tx(st, date(2026, 9, 11), "Broker deposit", "-100.00", "Investment", kind="expense")
+        self.tx(st, date(2026, 9, 17), "Tenant cover", "-5.00", "Insurance", kind="expense")
+        self.tx(st, date(2026, 9, 15), "Lunch", "-25.00", "Food & Dining", kind="expense")         # same amount, not savings
+        w = self.api.get(URL, {"month": "2026-09"}).data["where"]
+        self.adds_up(w)
+        self.assertEqual(self.group({"where": w}, "savings")["amount"], "525.00")
+        self.assertEqual(self.group({"where": w}, "bills")["amount"], "1590.00")
+
+    def test_savings_only_on_a_statement_are_shown(self):
+        self.months_of_spending()
+        st = self.chq.statements.first()
+        self.tx(st, date(2026, 9, 11), "Broker deposit", "-100.00", "Investment", kind="expense")
+        w = self.api.get(URL, {"month": "2026-09"}).data["where"]
+        self.adds_up(w)
+        self.assertFalse(w["savings_not_ticked"])
+        self.assertEqual(self.group({"where": w}, "savings")["amount"], "100.00")
+
     # ── targets ──
 
     def test_savings_never_start_below_what_they_are(self):

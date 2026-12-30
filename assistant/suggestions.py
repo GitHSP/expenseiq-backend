@@ -37,6 +37,11 @@ MONTHS_BACK = 12             # months the page can show, this one included
 CLOSE_DAYS = 14              # a card's statement closing within this many days
 SMALL = 20                   # CAD; less isn't worth suggesting
 SUMMARIES_A_DAY = 10
+# A payment that is savings by its name, whether or not it's linked to an investment.
+# RD and FD only in capitals: "Rd" is also a road.
+SAVING_RE = re.compile(r"\b(?:(?i:tfsa|rrsp|fhsa|resp|invest(?:ment|ments|ing)?|wealthsimple|questrade|mutual funds?|"
+                       r"(?:recurring|fixed|term) deposits?|gic|chit(?:ty| fund)?|savings?)|RD|FD)\b")
+SAVED_NEAR = 5               # days between a savings payment's due day and its line on a statement
 YOU_WORDS = ("personal", "fun", "clothes", "clothing", "treat", "allowance", "pocket", "me money")
 
 
@@ -98,7 +103,7 @@ def _group(item, invest):
     label = item.label.lower()
     if item.category in ("debt_min", "debt_extra") or item.linked_debt_id:
         return "debt"
-    if item.category == "savings" or item.recurring_item_id in invest or "saving" in label:
+    if item.category == "savings" or item.recurring_item_id in invest or SAVING_RE.search(item.label):
         return "savings"
     if item.original_currency == "INR":
         return "india"
@@ -107,17 +112,45 @@ def _group(item, invest):
     return "bills"
 
 
+def _paid_to_savings(item, premiums):
+    """A savings payment in dollars that leaves the bank like a bill does (a TFSA, an RD):
+    not money put in the emergency fund, and not a premium (_premiums)."""
+    return bool(item.recurring_item_id) and item.recurring_item_id not in premiums and item.original_currency in ("", "CAD")
+
+
+def _split_savings(lines, paid):
+    """(savings, the rest) of a month's statement lines. Savings: the Investment category, a
+    name that says so, or the amount of a savings payment ticked in the Planner around its
+    due day (a bank may print only the company, filed as Insurance)."""
+    paid, saved, rest = list(paid), [], []
+    for l in lines:
+        if l["part"] == "income":
+            rest.append(l)
+            continue
+        same = next((p for p in paid if p[0] == l["value"] and (not p[1] or abs(p[1] - l["date"].day) <= SAVED_NEAR)), None)
+        named = l["part"] == "Investment" or SAVING_RE.search(f"{l['title']} {l['description']}")
+        if named or (same and l["part"] in ("Insurance", "Other", "Uncategorised")):
+            saved.append(l)
+            if same:
+                paid.remove(same)
+        else:
+            rest.append(l)
+    return saved, rest
+
+
 def _planner_month(user, ym, invest, ticked_only):
     """{group: parts, "by_card": CAD that goes on a card instead of leaving the bank,
-    "abroad": {"debt"/"savings": parts paid in rupees}} from that month's checklist, or None
-    with nothing (ticked) in it."""
-    from financial_planner.models import ChecklistItem
+    "abroad": {"debt"/"savings": parts paid in rupees}, "to_savings": [(CAD, due day)] of the
+    ones a bank statement shows as a payment} from that month's checklist, or None with
+    nothing (ticked) in it."""
+    from financial_planner.models import ChecklistItem, Investment
     y, m = (int(x) for x in ym.split("-"))
     items = ChecklistItem.objects.filter(monthly_plan__user=user, monthly_plan__year=y, monthly_plan__month=m)\
         .exclude(category="income").select_related("recurring_item")
     if ticked_only:
         items = items.filter(is_completed=True)
-    out, any_item = {**{g: [] for g, _ in GROUPS}, "by_card": D0, "abroad": {"debt": [], "savings": []}}, False
+    out, any_item = {**{g: [] for g, _ in GROUPS}, "by_card": D0, "abroad": {"debt": [], "savings": []}, "to_savings": []}, False
+    premiums = set(Investment.objects.filter(user=user, kind="insurance").values_list("recurring_item_id", flat=True))
     for i in items:
         any_item = True
         amount = (i.paid_amount if i.is_completed and i.paid_amount is not None else i.amount) or D0
@@ -130,6 +163,8 @@ def _planner_month(user, ym, invest, ticked_only):
         due = f"due {date(y, m, 1):%b} {i.due_day}" if i.due_day else ""
         part = _part(i.label, amount, ", ".join(x for x in ("In the Planner", due, "ticked" if i.is_completed else "") if x))
         out[group].append(part)
+        if group == "savings" and _paid_to_savings(i, premiums):
+            out["to_savings"].append((amount, i.due_day))
         if group in ("debt", "savings") and i.original_currency == "INR":
             out["abroad"][group].append(part)
     return out if any_item else None
@@ -137,12 +172,15 @@ def _planner_month(user, ym, invest, ticked_only):
 
 def _actual(user, ym, f, invest, premiums):
     """A month as the statements show it: {"month", "income", group: parts, "you_on_cards"}.
-    Savings are the Planner's ticks (a transfer to savings isn't spending on a statement),
-    and None with nothing ticked."""
+    Savings are the Planner's ticks (a transfer to savings isn't spending on a statement)
+    and savings payments the statements show; None with neither."""
+    ticked = _planner_month(user, ym, invest, ticked_only=True)
+    saved, rest = _split_savings(f["lines"], ticked["to_savings"] if ticked else [])
+    f = {**f, "lines": rest}
     names = sorted(f["categories"], key=lambda c: -f["categories"][c])
     apart = ("Credit card payment", "Loan & BNPL Payments", "Abroad Expense", *PERSONAL)
     bills = [p for c in names if c not in apart for p in _of_category(f, c)]
-    insured = min(max(f["categories"].get("Insurance", D0), D0), premiums)
+    insured = min(max(sum((l["value"] for l in rest if l["part"] == "Insurance"), D0), D0), premiums)
     if insured:
         bills.append(_part("Premiums that count as savings", -insured, "Taken off here, so they aren't counted twice"))
     shares = f["spent_before_shares"] - f["spent"]          # when it isn't in the bills already
@@ -150,7 +188,6 @@ def _actual(user, ym, f, invest, premiums):
         bills.append(_part("Paid back by roommates", -shares, "Their share of the bills"))
     you = _at_least_zero([p for c in PERSONAL for p in _of_category(f, c)])
     abroad = _of_category(f, "Abroad Expense", "Money sent abroad")
-    ticked = _planner_month(user, ym, invest, ticked_only=True)
     out = {"month": ym, "income": _of_category(f, "income", "Income"), "bills": _at_least_zero(bills), "you": you, "savings": None,
            "debt": _at_least_zero(_of_category(f, "Credit card payment", "Card payments") + _of_category(f, "Loan & BNPL Payments", "Loan payments")),
            "india": _at_least_zero(abroad),
@@ -163,6 +200,15 @@ def _actual(user, ym, f, invest, premiums):
             out["india"] = _at_least_zero(abroad + ([_part("Loan and savings paid from it", -paid, "Counted under Debt payments and Savings")] if paid else []))
         else:
             out["india"] = ticked["india"]
+    # Savings on the statements: the ones ticked are counted already, the rest is added.
+    if saved:
+        on_statement = _of_category({"lines": [{**l, "part": "savings"} for l in saved]}, "savings", "On your statements")
+        counted = sum((a for a, _ in ticked["to_savings"]), D0) if ticked else D0
+        more = _total(on_statement) - counted
+        if not counted:
+            out["savings"] = (out["savings"] or []) + on_statement
+        elif more > 0:
+            out["savings"] = out["savings"] + [_part("More on your statements", more, "Savings payments that aren't ticked in the Planner")]
     return out
 
 
