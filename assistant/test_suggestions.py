@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 from unittest import mock
 
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.test import override_settings
 from rest_framework.test import APIClient
 
@@ -262,6 +263,41 @@ class SuggestionsTests(Base):
         w = self.api.get(URL, {"month": "2026-09"}).data["where"]
         self.adds_up(w)
         self.assertEqual(self.group({"where": w}, "bills")["amount"], "1564.98")
+
+    # ── the education loan, paid in rupees ──
+
+    def loan_month(self, category="Abroad Expense", plan=True, ticked=True, original="INR", linked=True):
+        """September: 600 sent abroad; the loan is 250 of it and the deposit 100."""
+        self.months_of_spending()
+        p = self.plan(month=9, ticked=True) if plan else None
+        loan = Debt.objects.create(user=self.user, name="Study loan", debt_type="loan", current_balance=Decimal("9000"),
+                                   minimum_payment=Decimal("250"), annual_interest_rate=Decimal("9"),
+                                   original_currency="INR", original_current_balance=Decimal("580000"))
+        if plan:
+            ChecklistItem.objects.filter(monthly_plan=p, label="Family").delete()
+            ChecklistItem.objects.create(monthly_plan=p, label="Study loan", amount=Decimal("250"),
+                                         category="debt_min" if linked else "transfer", linked_debt=loan if linked else None,
+                                         original_currency=original, due_day=10, is_completed=ticked)
+        self.tx(self.chq.statements.first(), date(2026, 9, 9), "Lemfi transfer", "-600.00", category, kind="expense")
+        w = self.api.get(URL, {"month": "2026-09"}).data["where"]
+        self.adds_up(w)
+        return {g["key"]: Decimal(g["amount"]) for g in w["groups"]}, w
+
+    def test_the_loan_is_debt_every_month(self):
+        for case in ({}, {"ticked": False}, {"original": ""}, {"linked": False}):
+            with self.subTest(case), transaction.atomic():
+                got, w = self.loan_month(**case)
+                self.assertEqual((got["debt"], got["india"], got["savings"]), (250, 250, 400), case)
+                transaction.set_rollback(True)
+
+    def test_a_transfer_filed_as_a_loan_is_counted_once(self):
+        got, w = self.loan_month(category="Loan & BNPL Payments")
+        self.assertEqual(got["debt"], 600)
+
+    def test_the_loan_in_a_month_without_a_plan_is_estimated(self):
+        got, w = self.loan_month(plan=False)
+        self.assertEqual((got["debt"], got["india"]), (250, 350))
+        self.assertIn("Estimated", self.group({"where": w}, "debt")["parts"][0]["note"])
 
     # ── targets ──
 
