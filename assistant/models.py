@@ -108,3 +108,29 @@ class ChatStop(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["user", "request_id"])]
+
+
+class SuggestionPrefs(models.Model):
+    """The Suggestions page: the user's own target percentages (null = Glacier's), and
+    Aurora's latest summary, kept so it's written once a day rather than on every visit."""
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="suggestion_prefs")
+    targets = models.JSONField(null=True, blank=True)            # {"bills": 50, "debt": 25, ...}
+    summary = models.TextField(blank=True, default="")
+    summary_at = models.DateTimeField(null=True, blank=True)
+    tries_on = models.DateField(null=True, blank=True)           # the day `tries` counts AI requests for
+    tries = models.PositiveSmallIntegerField(default=0)
+
+
+class SuggestionMark(models.Model):
+    """A suggestion the user marked Done or Not now: hidden for the rest of that month."""
+    STATES = [("done", "Done"), ("later", "Not now")]
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="suggestion_marks")
+    month = models.CharField(max_length=7)                       # 2026-12
+    key = models.CharField(max_length=255)
+    title = models.CharField(max_length=300)
+    state = models.CharField(max_length=5, choices=STATES)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ["user", "month", "key"]
+        ordering = ["created_at"]
